@@ -8,9 +8,10 @@
 //! apart with the reason. Which view is showing is the app's state, not content.
 //!
 //! The app draws what these return (`ui::artifact`). The exports follow the families:
-//! Markdown prints the tree, CSV prints a table.
+//! Markdown prints what reads as a page (the tree, a board, lanes, a document), CSV prints a
+//! table.
 use crate::artifact::{Artifact, Link, Node};
-use crate::expert::{Expert, Family, View, day};
+use crate::expert::{Cell, Expert, Family, View, day};
 use crate::knowledge::Library;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -524,6 +525,199 @@ impl Graph<'_> {
     }
 }
 
+/// A board cut into rows and columns, so that it can be drawn as boxes in boxes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tile {
+    /// A cell, by its place in the definition's list.
+    Cell(usize),
+    /// Tiles side by side, each with its share of the width.
+    Row(Vec<(u8, Tile)>),
+    /// Tiles one above the other, each with its share of the height.
+    Column(Vec<(u8, Tile)>),
+}
+/// How a grid of cells is cut: across into bands where a line crosses no cell, else down
+/// into columns, and so on inside each piece. `None` where the cells overlap, leave a gap,
+/// have no size or cannot be cut apart, as a pinwheel cannot.
+pub fn tiles(cells: &[Cell]) -> Option<Tile> {
+    let sized = cells.iter().all(|cell| cell.size.0 > 0 && cell.size.1 > 0);
+    let far = |across: bool| cells.iter().map(|cell| span(cell, across).1).max();
+    let all: Vec<usize> = (0..cells.len()).collect();
+    match sized {
+        true => cut(cells, &all, [(0, far(true)?), (0, far(false)?)]),
+        false => None,
+    }
+}
+/// Where a cell begins and ends, across or down.
+fn span(cell: &Cell, across: bool) -> (u16, u16) {
+    let (at, size) = match across {
+        true => (cell.at.0, cell.size.0),
+        false => (cell.at.1, cell.size.1),
+    };
+    (u16::from(at), u16::from(at) + u16::from(size))
+}
+/// The cells `within` a piece of the grid, cut. The piece is its span across, then down.
+fn cut(cells: &[Cell], within: &[usize], piece: [(u16, u16); 2]) -> Option<Tile> {
+    if let [only] = within {
+        let fills = span(&cells[*only], true) == piece[0] && span(&cells[*only], false) == piece[1];
+        return fills.then_some(Tile::Cell(*only));
+    }
+    for across in [false, true] {
+        let (from, to) = piece[usize::from(!across)];
+        let clear = |at: &u16| {
+            let spans = within.iter().map(|&cell| span(&cells[cell], across));
+            spans
+                .into_iter()
+                .all(|(first, last)| last <= *at || first >= *at)
+        };
+        let mut edges = vec![from];
+        edges.extend((from + 1..to).filter(clear));
+        edges.push(to);
+        if edges.len() == 2 {
+            continue;
+        }
+        let part = |edge: &[u16]| {
+            let inside = |cell: &&usize| {
+                let (first, last) = span(&cells[**cell], across);
+                first >= edge[0] && last <= edge[1]
+            };
+            let inside: Vec<usize> = within.iter().filter(inside).copied().collect();
+            let mut piece = piece;
+            piece[usize::from(!across)] = (edge[0], edge[1]);
+            let share = u8::try_from(edge[1] - edge[0]).ok()?;
+            Some((share, cut(cells, &inside, piece)?))
+        };
+        let parts: Option<Vec<(u8, Tile)>> = edges.windows(2).map(part).collect();
+        return parts.map(|parts| match across {
+            true => Tile::Row(parts),
+            false => Tile::Column(parts),
+        });
+    }
+    None
+}
+
+/// A board: the nodes as cards in the cells of a grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Board<'a> {
+    /// The cells as the definition lists them, each with the nodes it holds in reading order.
+    pub cells: Vec<(&'a Cell, Vec<&'a Node>)>,
+    /// How the cells are cut into rows and columns.
+    pub tile: Option<Tile>,
+}
+pub fn board<'a>(artifact: &'a Artifact, cells: &'a [Cell]) -> Board<'a> {
+    let filled = |cell: &'a Cell| (cell, listed(artifact, cell.kinds));
+    Board {
+        cells: cells.iter().map(filled).collect(),
+        tile: tiles(cells),
+    }
+}
+
+/// The nearest node above `node` that `is` so, and how many are between them.
+fn above<'a>(
+    artifact: &'a Artifact,
+    node: &Node,
+    is: impl Fn(&Node) -> bool,
+) -> Option<(usize, &'a Node)> {
+    let mut at = under(artifact, node);
+    // A tree is never deeper than it has nodes: a journal that says otherwise ends the climb.
+    for between in 0..artifact.nodes.len() {
+        let over = at?;
+        if is(over) {
+            return Some((between, over));
+        }
+        at = under(artifact, over);
+    }
+    None
+}
+
+/// Lanes: a lane for each node of some kinds, holding the cards under it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lanes<'a> {
+    /// What the lanes are of: every node that is neither a lane nor a card, in reading order.
+    pub over: Vec<&'a Node>,
+    pub lanes: Vec<Lane<'a>>,
+    /// The cards under no lane.
+    pub loose: Vec<&'a Node>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lane<'a> {
+    pub head: &'a Node,
+    /// Its cards in reading order.
+    pub cards: Vec<&'a Node>,
+}
+pub fn lanes<'a>(artifact: &'a Artifact, heads: &[&str], cards: &[&str]) -> Lanes<'a> {
+    let head = |node: &Node| heads.contains(&node.kind.as_str());
+    let cards = listed(artifact, cards);
+    let lane = |card: &&Node| above(artifact, card, head).map(|(_, lane)| lane.id.as_str());
+    let held = |id: &str| {
+        let own = cards.iter().filter(|card| lane(card) == Some(id));
+        own.copied().collect()
+    };
+    let lanes = listed(artifact, heads).into_iter().map(|head| Lane {
+        head,
+        cards: held(&head.id),
+    });
+    let apart = |node: &&Node| !head(node) && !cards.iter().any(|card| card.id == node.id);
+    let over = artifact.outline().into_iter().map(|(_, node)| node);
+    Lanes {
+        over: over.filter(apart).collect(),
+        lanes: lanes.collect(),
+        loose: cards
+            .iter()
+            .filter(|card| lane(card).is_none())
+            .copied()
+            .collect(),
+    }
+}
+
+/// A fishbone: the effect at the head, a bone for each family of causes, the causes along
+/// their bone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fishbone<'a> {
+    /// The effect: the first node of the head's kind.
+    pub head: Option<&'a Node>,
+    pub bones: Vec<Bone<'a>>,
+    /// The causes on no bone, each with how deep it sits under the first of them.
+    pub loose: Vec<(usize, &'a Node)>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bone<'a> {
+    pub head: &'a Node,
+    /// Its causes in reading order, each with how many causes it sits under: a cause behind
+    /// a cause is one deeper.
+    pub causes: Vec<(usize, &'a Node)>,
+}
+pub fn fishbone<'a>(artifact: &'a Artifact, head: &str, bones: &str, causes: &str) -> Fishbone<'a> {
+    let bone = |node: &Node| node.kind == bones;
+    let causes = listed(artifact, &[causes]);
+    let on = |cause: &Node| above(artifact, cause, bone);
+    let along = |id: &str| {
+        let own = causes.iter().filter_map(|cause| {
+            let (deep, over) = on(cause)?;
+            (over.id == id).then_some((deep, *cause))
+        });
+        own.collect()
+    };
+    let bones = listed(artifact, &[bones]).into_iter().map(|head| Bone {
+        head,
+        causes: along(&head.id),
+    });
+    let deep = |cause: &Node| {
+        let mut deep = 0;
+        let mut at = under(artifact, cause);
+        while let Some(over) = at.filter(|over| over.kind == cause.kind && deep < causes.len()) {
+            deep += 1;
+            at = under(artifact, over);
+        }
+        deep
+    };
+    let loose = causes.iter().filter(|cause| on(cause).is_none());
+    Fishbone {
+        head: listed(artifact, &[head]).into_iter().next(),
+        bones: bones.collect(),
+        loose: loose.map(|cause| (deep(cause), *cause)).collect(),
+    }
+}
+
 /// Text as Markdown shows it unchanged: what it would read as markup is escaped.
 fn plain(text: &str) -> String {
     let letters: Vec<char> = text.chars().collect();
@@ -578,12 +772,24 @@ fn headed(marks: &str, text: &str) -> String {
 /// One node on a line: its kind, what it says, what it holds, what it is linked to and the
 /// notes of the user's it follows.
 fn entry(expert: &Expert, artifact: &Artifact, node: &Node, notes: Option<&Library>) -> String {
+    let name = format!("**{}:** {}", titled(&node.kind), plain(&node.label));
+    stated(expert, artifact, node, notes, Some(name))
+}
+/// The same where its place already says its kind: on a board, in a lane.
+fn card(expert: &Expert, artifact: &Artifact, node: &Node, notes: Option<&Library>) -> String {
+    stated(expert, artifact, node, notes, Some(opening(&node.label)))
+}
+/// What a node holds, what it is linked to and what it follows, after its `name` if it is
+/// given one.
+fn stated(
+    expert: &Expert,
+    artifact: &Artifact,
+    node: &Node,
+    notes: Option<&Library>,
+    name: Option<String>,
+) -> String {
     let kind = expert.kind(&node.kind);
-    let mut facts = vec![format!(
-        "**{}:** {}",
-        titled(&node.kind),
-        plain(&node.label)
-    )];
+    let mut facts: Vec<String> = name.into_iter().collect();
     let listed = kind.map_or(&[][..], |kind| kind.attrs);
     let held = listed
         .iter()
@@ -614,6 +820,61 @@ fn entry(expert: &Expert, artifact: &Artifact, node: &Node, notes: Option<&Libra
     }
     facts.join(" · ")
 }
+/// A blank line, unless one is there.
+fn apart(lines: &mut Vec<String>) {
+    if lines.last().is_some_and(|last| !last.is_empty()) {
+        lines.push(String::new());
+    }
+}
+/// A heading with a blank line on each side of it, and never two.
+fn section(lines: &mut Vec<String>, marks: &str, text: &str) {
+    apart(lines);
+    lines.extend([headed(marks, text), String::new()]);
+}
+/// How every Markdown export opens: with the artifact's title.
+fn opened(expert: &Expert, artifact: &Artifact) -> Vec<String> {
+    let title = match artifact.title.is_empty() {
+        true => expert.name,
+        false => artifact.title.as_str(),
+    };
+    vec![headed("#", title)]
+}
+/// What is still asked, under a heading of its own, each with what it is about.
+fn asks(artifact: &Artifact, lines: &mut Vec<String>) {
+    if artifact.questions.is_empty() {
+        return;
+    }
+    lines.extend([String::new(), headed("##", "Open questions"), String::new()]);
+    for question in &artifact.questions {
+        let about = question.about.iter().filter_map(|id| artifact.node(id));
+        let about: Vec<String> = about.map(|node| plain(&node.label)).collect();
+        lines.push(match about.is_empty() {
+            true => format!("- {}", opening(&question.text)),
+            false => format!("- {} ({})", opening(&question.text), about.join(" · ")),
+        });
+    }
+}
+/// A node's text as paragraphs of its own, a line to a line.
+fn prose(lines: &mut Vec<String>, indent: &str, body: &str) {
+    if body.trim().is_empty() {
+        return;
+    }
+    apart(lines);
+    for line in body.lines().map(str::trim) {
+        match line.is_empty() {
+            true => apart(lines),
+            false => lines.push(format!("{indent}{}", opening(line))),
+        }
+    }
+    apart(lines);
+}
+/// The lines as a file: no blank line ends it.
+fn closed(mut lines: Vec<String>) -> String {
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines.join("\n") + "\n"
+}
 /// The artifact as a Markdown document: its title, what is still asked, and the tree as a
 /// nested list under the name `tree`. The words a node rests on are not printed: the file
 /// carries what was made, not the conversation. A note it follows is named, from `notes`, the
@@ -624,27 +885,8 @@ pub fn markdown(
     tree: &str,
     notes: Option<&Library>,
 ) -> String {
-    let title = match artifact.title.is_empty() {
-        true => expert.name,
-        false => artifact.title.as_str(),
-    };
-    let mut lines = vec![headed("#", title)];
-    let apart = |lines: &mut Vec<String>| {
-        if lines.last().is_some_and(|last| !last.is_empty()) {
-            lines.push(String::new());
-        }
-    };
-    if !artifact.questions.is_empty() {
-        lines.extend([String::new(), headed("##", "Open questions"), String::new()]);
-        for question in &artifact.questions {
-            let about = question.about.iter().filter_map(|id| artifact.node(id));
-            let about: Vec<String> = about.map(|node| plain(&node.label)).collect();
-            lines.push(match about.is_empty() {
-                true => format!("- {}", opening(&question.text)),
-                false => format!("- {} ({})", opening(&question.text), about.join(" · ")),
-            });
-        }
-    }
+    let mut lines = opened(expert, artifact);
+    asks(artifact, &mut lines);
     if !artifact.nodes.is_empty() {
         lines.extend([String::new(), headed("##", tree), String::new()]);
     }
@@ -654,23 +896,85 @@ pub fn markdown(
             "{indent}- {}",
             entry(expert, artifact, node, notes)
         ));
-        if node.body.trim().is_empty() {
-            continue;
-        }
-        // Its text is a paragraph of its own under it, a line to a line.
-        apart(&mut lines);
-        for line in node.body.lines().map(str::trim) {
-            match line.is_empty() {
-                true => apart(&mut lines),
-                false => lines.push(format!("{indent}  {}", opening(line))),
-            }
-        }
-        apart(&mut lines);
+        prose(&mut lines, &format!("{indent}  "), &node.body);
     }
-    while lines.last().is_some_and(String::is_empty) {
-        lines.pop();
+    closed(lines)
+}
+/// A board as Markdown: a section to a cell, a list item to a card.
+fn pinned(expert: &Expert, artifact: &Artifact, cells: &[Cell], notes: Option<&Library>) -> String {
+    let mut lines = opened(expert, artifact);
+    asks(artifact, &mut lines);
+    for (cell, nodes) in board(artifact, cells).cells {
+        section(&mut lines, "##", cell.title);
+        if nodes.is_empty() {
+            lines.push("*Nothing was said.*".into());
+        }
+        for node in nodes {
+            // A cell of one kind has said the kind already.
+            let line = match cell.kinds {
+                [_] => card(expert, artifact, node, notes),
+                _ => entry(expert, artifact, node, notes),
+            };
+            lines.push(format!("- {line}"));
+            prose(&mut lines, "  ", &node.body);
+        }
     }
-    lines.join("\n") + "\n"
+    closed(lines)
+}
+/// Lanes as Markdown: a section to a lane, a list item to a card.
+fn laned(
+    expert: &Expert,
+    artifact: &Artifact,
+    kinds: (&[&str], &[&str]),
+    notes: Option<&Library>,
+) -> String {
+    let mut lines = opened(expert, artifact);
+    asks(artifact, &mut lines);
+    let laid = lanes(artifact, kinds.0, kinds.1);
+    let list = |lines: &mut Vec<String>, cards: &[&Node]| {
+        for node in cards {
+            lines.push(format!("- {}", entry(expert, artifact, node, notes)));
+            prose(lines, "  ", &node.body);
+        }
+    };
+    if !laid.over.is_empty() {
+        lines.push(String::new());
+        list(&mut lines, &laid.over);
+    }
+    for lane in &laid.lanes {
+        section(&mut lines, "##", &lane.head.label);
+        let facts = stated(expert, artifact, lane.head, notes, None);
+        if !facts.is_empty() {
+            lines.extend([facts, String::new()]);
+        }
+        prose(&mut lines, "", &lane.head.body);
+        if lane.cards.is_empty() {
+            lines.push("*Nothing was said.*".into());
+        }
+        list(&mut lines, &lane.cards);
+    }
+    if !laid.loose.is_empty() {
+        section(&mut lines, "##", "Apart");
+        list(&mut lines, &laid.loose);
+    }
+    closed(lines)
+}
+/// The tree as a document: a heading to a node, as deep as it sits, with its text under it;
+/// what is still asked closes it.
+fn document(expert: &Expert, artifact: &Artifact, notes: Option<&Library>) -> String {
+    let mut lines = opened(expert, artifact);
+    for (depth, node) in artifact.outline() {
+        let marks = "#".repeat((depth + 2).min(6));
+        section(&mut lines, &marks, &node.label);
+        prose(&mut lines, "", &node.body);
+        let facts = stated(expert, artifact, node, notes, None);
+        if !facts.is_empty() {
+            apart(&mut lines);
+            lines.push(facts);
+        }
+    }
+    asks(artifact, &mut lines);
+    closed(lines)
 }
 
 /// Rows as comma-separated text, as RFC 4180 has it: a field that holds a comma, a quote or
@@ -696,10 +1000,14 @@ pub enum Format {
     Csv,
 }
 impl Format {
-    /// Markdown prints the tree, CSV prints a table.
+    /// Markdown prints what reads as a page, CSV prints a table.
     pub fn of(family: &Family) -> Self {
         match family {
-            Family::Outline => Self::Markdown,
+            Family::Outline
+            | Family::Board { .. }
+            | Family::Lanes { .. }
+            | Family::Fishbone { .. }
+            | Family::Document => Self::Markdown,
             Family::Table { .. } | Family::Timeline { .. } | Family::Graph { .. } => Self::Csv,
         }
     }
@@ -720,7 +1028,11 @@ impl Format {
 /// for naming a note the artifact follows.
 pub fn print(expert: &Expert, artifact: &Artifact, view: &View, notes: Option<&Library>) -> String {
     match &view.family {
-        Family::Outline => markdown(expert, artifact, view.name, notes),
+        // A fishbone is the tree drawn another way, and prints as the tree.
+        Family::Outline | Family::Fishbone { .. } => markdown(expert, artifact, view.name, notes),
+        Family::Board { cells } => pinned(expert, artifact, cells, notes),
+        Family::Lanes { lanes, cards } => laned(expert, artifact, (lanes, cards), notes),
+        Family::Document => document(expert, artifact, notes),
         Family::Table { rows, columns } => {
             let table = table(artifact, rows, columns);
             csv(&table.heads(), &table.lines())

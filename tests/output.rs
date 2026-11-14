@@ -3,12 +3,16 @@
 //! anywhere here.
 use std::collections::BTreeMap;
 use tacit::artifact::{self, Artifact, Link, Node, Op, Question};
+use tacit::expert::cause::CAUSE;
+use tacit::expert::decision::DECISION;
 use tacit::expert::planner::PLANNER;
 use tacit::expert::process::DESIGNER;
-use tacit::expert::{Family, View, day};
+use tacit::expert::swot::SWOT;
+use tacit::expert::writer::WRITER;
+use tacit::expert::{self, Cell, Expert, Family, View, day};
 use tacit::knowledge::{Library, Note};
 use tacit::output::{
-    self, Arrow, Flow, Format, Place, Tick, csv, graph, markdown, table, ticks, timeline,
+    self, Arrow, Flow, Format, Place, Tick, Tile, csv, graph, markdown, table, ticks, timeline,
 };
 
 fn node(id: &str, kind: &str, label: &str, parent: Option<&str>, cites: &[u64]) -> Node {
@@ -1287,4 +1291,471 @@ fn a_graph_prints_every_node_with_what_it_leads_to() {
 - **Step:** File the receipts
 "
     );
+}
+
+/// What this expert keeps, made of these edits.
+fn kept(expert: &Expert, ops: &[Op]) -> Artifact {
+    let blank = Artifact {
+        expert: expert.id.into(),
+        ..Default::default()
+    };
+    artifact::replay(&blank, ops).unwrap()
+}
+/// The view of this name among an expert's own.
+fn shown<'a>(expert: &'a Expert, name: &str) -> &'a View {
+    expert.views.iter().find(|view| view.name == name).unwrap()
+}
+fn cell(at: (u8, u8), size: (u8, u8)) -> Cell {
+    Cell {
+        title: "",
+        kinds: &[],
+        at,
+        size,
+    }
+}
+fn named(nodes: &[&Node]) -> Vec<String> {
+    nodes.iter().map(|node| node.label.clone()).collect()
+}
+
+#[test]
+fn a_grid_of_cells_is_cut_into_rows_and_columns() {
+    let Family::Board { cells } = &shown(&SWOT, "SWOT").family else {
+        panic!("the SWOT is a board");
+    };
+    // Two by two over a band as wide as both: three bands down, the first two cut across.
+    let pair = |left, right| Tile::Row(vec![(1, Tile::Cell(left)), (1, Tile::Cell(right))]);
+    let cut = Tile::Column(vec![(1, pair(0, 1)), (1, pair(2, 3)), (1, Tile::Cell(4))]);
+    assert_eq!(output::tiles(cells), Some(cut));
+
+    // A column as tall as two rows beside it: cut across first, then the rest down.
+    let beside = [
+        cell((0, 0), (1, 2)),
+        cell((1, 0), (2, 1)),
+        cell((1, 1), (2, 1)),
+    ];
+    let rest = Tile::Column(vec![(1, Tile::Cell(1)), (1, Tile::Cell(2))]);
+    let cut = Tile::Row(vec![(1, Tile::Cell(0)), (2, rest)]);
+    assert_eq!(output::tiles(&beside), Some(cut));
+    assert_eq!(output::tiles(&[cell((0, 0), (3, 2))]), Some(Tile::Cell(0)));
+}
+
+#[test]
+fn a_grid_that_does_not_tile_is_not_cut() {
+    // A gap: nothing lies at the bottom right.
+    let gap = [
+        cell((0, 0), (1, 1)),
+        cell((1, 0), (1, 1)),
+        cell((0, 1), (1, 1)),
+    ];
+    assert_eq!(output::tiles(&gap), None);
+    // Two cells on the same ground.
+    let over = [cell((0, 0), (2, 1)), cell((1, 0), (1, 1))];
+    assert_eq!(output::tiles(&over), None);
+    // A cell of no size, and no cells at all.
+    assert_eq!(output::tiles(&[cell((0, 0), (1, 0))]), None);
+    assert_eq!(output::tiles(&[]), None);
+    // A pinwheel fills its square, and no straight cut crosses it.
+    let pinwheel = [
+        cell((0, 0), (2, 1)),
+        cell((2, 0), (1, 2)),
+        cell((1, 2), (2, 1)),
+        cell((0, 1), (1, 2)),
+        cell((1, 1), (1, 1)),
+    ];
+    assert_eq!(output::tiles(&pinwheel), None);
+}
+
+/// A SWOT with two strengths, a weakness, a threat and what to do about it; no opportunity.
+fn swot() -> Artifact {
+    kept(
+        &SWOT,
+        &[
+            title("Selling direct"),
+            add("list", "strength", "A mailing list of 4,000", None, &[1]),
+            add(
+                "thin",
+                "weakness",
+                "One person packs every order",
+                None,
+                &[2],
+            ),
+            add("repeat", "strength", "Half of buyers come back", None, &[3]),
+            add(
+                "fees",
+                "threat",
+                "The marketplace raises its fees",
+                None,
+                &[4],
+            ),
+            saying(
+                "Before the fees change in March.",
+                node(
+                    "move",
+                    "response",
+                    "Move repeat buyers to the shop",
+                    None,
+                    &[],
+                ),
+            ),
+            ask(
+                "chances",
+                &[],
+                "What could the shop gain that it has not?",
+                &[4],
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_board_puts_each_card_in_the_cell_of_its_kind() {
+    let swot = swot();
+    let Family::Board { cells } = &shown(&SWOT, "SWOT").family else {
+        panic!("the SWOT is a board");
+    };
+    let board = output::board(&swot, cells);
+    let held = |(cell, nodes): &(&Cell, Vec<&Node>)| (cell.title, named(nodes));
+    assert_eq!(
+        board.cells.iter().map(held).collect::<Vec<_>>(),
+        [
+            (
+                "Strengths",
+                vec![
+                    "A mailing list of 4,000".to_owned(),
+                    "Half of buyers come back".to_owned()
+                ]
+            ),
+            (
+                "Weaknesses",
+                vec!["One person packs every order".to_owned()]
+            ),
+            ("Opportunities", vec![]),
+            (
+                "Threats",
+                vec!["The marketplace raises its fees".to_owned()]
+            ),
+            (
+                "What to do about it",
+                vec!["Move repeat buyers to the shop".to_owned()]
+            ),
+        ]
+    );
+    assert_eq!(board.tile, output::tiles(cells));
+}
+
+#[test]
+fn a_board_is_printed_a_section_to_a_cell() {
+    let printed = output::print(&SWOT, &swot(), shown(&SWOT, "SWOT"), None);
+    // A cell says its kind, so its cards do not; a cell nothing fell in says so.
+    let reads = "# Selling direct
+
+## Open questions
+
+- What could the shop gain that it has not?
+
+## Strengths
+
+- A mailing list of 4,000
+- Half of buyers come back
+
+## Weaknesses
+
+- One person packs every order
+
+## Opportunities
+
+*Nothing was said.*
+
+## Threats
+
+- The marketplace raises its fees
+
+## What to do about it
+
+- Move repeat buyers to the shop · *assumed*
+
+  Before the fees change in March.
+";
+    assert_eq!(printed, reads);
+}
+
+/// A decision between two ways to host, one with a point each way and one with nothing
+/// said, with a criterion and a point that sits under no option.
+fn choice() -> Artifact {
+    kept(
+        &DECISION,
+        &[
+            title("Where the shop is hosted"),
+            with(
+                &[("decider", "Dana"), ("due", "2026-12-01")],
+                node("host", "decision", "Where to host the shop", None, &[1]),
+            ),
+            add(
+                "cost",
+                "criterion",
+                "Costs less than now",
+                Some("host"),
+                &[1],
+            ),
+            with(
+                &[("standing", "favoured")],
+                node("own", "option", "Our own server", Some("host"), &[2]),
+            ),
+            add("cheap", "pro", "A third of the price", Some("own"), &[2]),
+            add(
+                "upkeep",
+                "con",
+                "Someone has to keep it running",
+                Some("own"),
+                &[3],
+            ),
+            add("stay", "option", "Stay where we are", Some("host"), &[4]),
+            add("stray", "con", "Moving takes a week", None, &[4]),
+            ask("who", &["own"], "Who would keep the server running?", &[3]),
+        ],
+    )
+}
+
+#[test]
+fn lanes_hold_the_cards_under_their_heads() {
+    let choice = choice();
+    let lanes = output::lanes(&choice, &["option"], &["pro", "con"]);
+    assert_eq!(
+        named(&lanes.over),
+        ["Where to host the shop", "Costs less than now"]
+    );
+    let held = |lane: &output::Lane| (lane.head.label.clone(), named(&lane.cards));
+    assert_eq!(
+        lanes.lanes.iter().map(held).collect::<Vec<_>>(),
+        [
+            (
+                "Our own server".to_owned(),
+                vec![
+                    "A third of the price".to_owned(),
+                    "Someone has to keep it running".to_owned()
+                ]
+            ),
+            ("Stay where we are".to_owned(), vec![]),
+        ]
+    );
+    assert_eq!(named(&lanes.loose), ["Moving takes a week"]);
+}
+
+#[test]
+fn lanes_are_printed_a_section_to_a_lane() {
+    let printed = output::print(&DECISION, &choice(), shown(&DECISION, "Options"), None);
+    // What the lanes are of comes first; a card under no lane is kept, apart.
+    let reads = "# Where the shop is hosted
+
+## Open questions
+
+- Who would keep the server running? (Our own server)
+
+- **Decision:** Where to host the shop · decider Dana · due 2026-12-01
+- **Criterion:** Costs less than now
+
+## Our own server
+
+standing favoured
+
+- **Pro:** A third of the price
+- **Con:** Someone has to keep it running
+
+## Stay where we are
+
+*Nothing was said.*
+
+## Apart
+
+- **Con:** Moving takes a week
+";
+    assert_eq!(printed, reads);
+}
+
+/// Why orders went out late: two families of causes, one with a cause behind a cause, a
+/// family with none, a cause on no bone and a fix.
+fn late() -> Artifact {
+    kept(
+        &CAUSE,
+        &[
+            title("Late orders"),
+            add(
+                "late",
+                "problem",
+                "Orders went out two days late",
+                None,
+                &[1],
+            ),
+            add("people", "category", "People", Some("late"), &[]),
+            add(
+                "one",
+                "cause",
+                "One person packs every order",
+                Some("people"),
+                &[2],
+            ),
+            add("leave", "cause", "They were on leave", Some("one"), &[2]),
+            add("tools", "category", "Tools", Some("late"), &[]),
+            add(
+                "printer",
+                "cause",
+                "The label printer jammed",
+                Some("tools"),
+                &[3],
+            ),
+            add("stock", "category", "Stock", Some("late"), &[]),
+            add(
+                "rush",
+                "cause",
+                "A sale doubled the orders",
+                Some("late"),
+                &[4],
+            ),
+            add(
+                "spike",
+                "cause",
+                "Nobody warned the warehouse",
+                Some("rush"),
+                &[4],
+            ),
+            with(
+                &[("owner", "Sam"), ("due", "2026-11-30")],
+                node("second", "fix", "Train a second packer", Some("late"), &[5]),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_fishbone_lays_each_cause_along_the_bone_of_its_family() {
+    let late = late();
+    let bones = output::fishbone(&late, "problem", "category", "cause");
+    assert_eq!(bones.head.map(|head| head.id.as_str()), Some("late"));
+    let deep = |causes: &[(usize, &Node)]| -> Vec<(usize, String)> {
+        let each = causes.iter().map(|(deep, cause)| (*deep, cause.id.clone()));
+        each.collect()
+    };
+    let along = |bone: &output::Bone| (bone.head.label.clone(), deep(&bone.causes));
+    assert_eq!(
+        bones.bones.iter().map(along).collect::<Vec<_>>(),
+        [
+            (
+                "People".to_owned(),
+                vec![(0, "one".to_owned()), (1, "leave".to_owned())]
+            ),
+            ("Tools".to_owned(), vec![(0, "printer".to_owned())]),
+            ("Stock".to_owned(), vec![]),
+        ]
+    );
+    // A cause under no family hangs off the spine, and what is behind it is still behind it.
+    assert_eq!(
+        deep(&bones.loose),
+        [(0, "rush".to_owned()), (1, "spike".to_owned())]
+    );
+    // Nothing explained: the bones stand without a head.
+    let headless = kept(&CAUSE, &[add("people", "category", "People", None, &[])]);
+    assert_eq!(
+        output::fishbone(&headless, "problem", "category", "cause").head,
+        None
+    );
+}
+
+#[test]
+fn a_fishbone_is_printed_as_the_tree_it_draws() {
+    let late = late();
+    let printed = output::print(&CAUSE, &late, shown(&CAUSE, "Fishbone"), None);
+    assert_eq!(printed, markdown(&CAUSE, &late, "Fishbone", None));
+    let reads = "# Late orders
+
+## Fishbone
+
+- **Problem:** Orders went out two days late
+  - **Category:** People
+    - **Cause:** One person packs every order
+      - **Cause:** They were on leave
+  - **Category:** Tools
+    - **Cause:** The label printer jammed
+  - **Category:** Stock
+  - **Cause:** A sale doubled the orders
+    - **Cause:** Nobody warned the warehouse
+  - **Fix:** Train a second packer · owner Sam · due 2026-11-30
+";
+    assert_eq!(printed, reads);
+}
+
+#[test]
+fn a_document_is_printed_a_heading_to_a_node_with_its_text_under_it() {
+    let brief = kept(
+        &WRITER,
+        &[
+            title("Moving the shop"),
+            saying(
+                "The shop moves to its own server in December.\n\nIt costs a third of what we pay now.",
+                node("point", "summary", "Summary", None, &[1]),
+            ),
+            saying(
+                "Fees went up twice this year.",
+                node("why", "section", "Why move", None, &[2]),
+            ),
+            saying(
+                "Nobody has said who keeps the server running.",
+                node("upkeep", "section", "Upkeep", Some("why"), &[]),
+            ),
+            ask("who", &["upkeep"], "Who keeps the server running?", &[2]),
+        ],
+    );
+    let printed = output::print(&WRITER, &brief, shown(&WRITER, "Document"), None);
+    // A heading is as deep as its node sits. What rests on nothing said is marked, and what
+    // is still asked closes the document.
+    let reads = "# Moving the shop
+
+## Summary
+
+The shop moves to its own server in December.
+
+It costs a third of what we pay now.
+
+## Why move
+
+Fees went up twice this year.
+
+### Upkeep
+
+Nobody has said who keeps the server running.
+
+*assumed*
+
+## Open questions
+
+- Who keeps the server running? (Upkeep)
+";
+    assert_eq!(printed, reads);
+}
+
+#[test]
+fn every_view_of_every_expert_is_saved_in_a_form_that_suits_it() {
+    let mut forms = vec![];
+    for each in expert::ALL {
+        for view in each.views {
+            let form = Format::of(&view.family);
+            let reads = match view.family {
+                Family::Table { .. } | Family::Timeline { .. } | Family::Graph { .. } => {
+                    Format::Csv
+                }
+                _ => Format::Markdown,
+            };
+            assert_eq!(form, reads, "{} of the {}", view.name, each.artifact);
+            // Nothing made yet prints without a fault, whatever the view.
+            let blank = kept(each, &[]);
+            let printed = output::print(each, &blank, view, None);
+            assert!(
+                !printed.is_empty(),
+                "{} of the {}",
+                view.name,
+                each.artifact
+            );
+            forms.push(form);
+        }
+    }
+    assert!(forms.contains(&Format::Csv) && forms.contains(&Format::Markdown));
 }

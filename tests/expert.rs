@@ -4307,7 +4307,18 @@ fn every_expert_is_offered_in_its_place_and_keeps_an_artifact_of_its_own() {
     let offered = expert::ALL.iter().map(|each| (each.id, each.artifact));
     assert_eq!(
         offered.collect::<Vec<_>>(),
-        [("planner", "plan"), ("process-designer", "process")]
+        [
+            ("planner", "plan"),
+            ("process-designer", "process"),
+            ("minute-taker", "minutes"),
+            ("decision-analyst", "decision"),
+            ("strategist", "swot"),
+            ("venture-analyst", "canvas"),
+            ("facilitator", "retro"),
+            ("investigator", "causes"),
+            ("architect", "architecture"),
+            ("writer", "brief"),
+        ]
     );
     for each in expert::ALL {
         assert!(expert::find(each.id).is_some_and(|found| std::ptr::eq(found, *each)));
@@ -4389,4 +4400,463 @@ fn each_expert_says_what_a_note_may_give_its_own_work() {
             "{directed} {informed}"
         );
     }
+}
+
+/// What this expert keeps, made of these edits.
+fn keeps(expert: &Expert, ops: &[Op]) -> Artifact {
+    let blank = Artifact {
+        expert: expert.id.into(),
+        ..Default::default()
+    };
+    artifact::replay(&blank, ops).unwrap()
+}
+/// What the checks of `expert` find in what these edits make.
+fn wants(expert: &Expert, ops: &[Op]) -> Vec<String> {
+    finds(expert, &keeps(expert, ops), &talk(&["What was said."]))
+}
+const NOTHING: [&str; 0] = [];
+
+#[test]
+fn every_definition_holds_together() {
+    use expert::Family;
+    for each in expert::ALL {
+        let of = |what: &str| format!("{what} of the {}", each.artifact);
+        let kind = |name: &&str| each.kind(name).is_some();
+        let mut names: Vec<&str> = each.kinds.iter().map(|kind| kind.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), each.kinds.len(), "{}", of("kinds"));
+        for held in each.kinds {
+            // Every kind has somewhere to sit, under kinds there are.
+            assert!(held.top || !held.under.is_empty(), "{}", of(held.name));
+            assert!(held.under.iter().all(kind), "{}", of(held.name));
+        }
+        for link in each.links {
+            assert!(
+                !link.from.is_empty() && !link.to.is_empty(),
+                "{}",
+                of(link.name)
+            );
+            assert!(
+                link.from.iter().chain(link.to).all(kind),
+                "{}",
+                of(link.name)
+            );
+        }
+        let link = |name: &str| each.links.iter().any(|link| link.name == name);
+        let holds = |rows: &[&str], attr: &str| {
+            let kinds = rows.iter().filter_map(|row| each.kind(row));
+            kinds
+                .flat_map(|kind| kind.attrs)
+                .any(|held| held.name == attr)
+        };
+        // A kind can come to sit under one of `over`, however far down.
+        let reaches = |card: &str, over: &[&str]| {
+            let mut at = vec![card];
+            let mut seen = BTreeSet::new();
+            while let Some(name) = at.pop() {
+                let Some(found) = each.kind(name).filter(|_| seen.insert(name)) else {
+                    continue;
+                };
+                if found.under.iter().any(|under| over.contains(under)) {
+                    return true;
+                }
+                at.extend(found.under);
+            }
+            false
+        };
+        assert!(!each.views.is_empty(), "{}", of("views"));
+        let mut views: Vec<&str> = each.views.iter().map(|view| view.name).collect();
+        views.sort_unstable();
+        views.dedup();
+        assert_eq!(views.len(), each.views.len(), "{}", of("views"));
+        for view in each.views {
+            let name = of(view.name);
+            match &view.family {
+                Family::Outline | Family::Document => {}
+                Family::Table { rows, columns } => {
+                    assert!(!rows.is_empty() && rows.iter().all(kind), "{name}");
+                    assert!(columns.iter().all(|column| holds(rows, column)), "{name}");
+                }
+                Family::Timeline {
+                    rows,
+                    start,
+                    end,
+                    arrows,
+                } => {
+                    assert!(!rows.is_empty() && rows.iter().all(kind), "{name}");
+                    assert!(
+                        holds(rows, start) && holds(rows, end) && link(arrows),
+                        "{name}"
+                    );
+                }
+                Family::Graph { boxes, arrows } => {
+                    assert!(!boxes.is_empty() && boxes.iter().all(kind), "{name}");
+                    assert!(link(arrows), "{name}");
+                }
+                Family::Board { cells } => {
+                    assert!(tacit::output::tiles(cells).is_some(), "{name}");
+                    let held: Vec<&str> =
+                        cells.iter().flat_map(|cell| cell.kinds).copied().collect();
+                    let once: BTreeSet<&str> = held.iter().copied().collect();
+                    // A card lies in one cell, and no cell waits for a kind there is not.
+                    assert_eq!(held.len(), once.len(), "{name}");
+                    assert!(held.iter().all(kind), "{name}");
+                    assert!(cells.iter().all(|cell| !cell.kinds.is_empty()), "{name}");
+                }
+                Family::Lanes { lanes, cards } => {
+                    assert!(!lanes.is_empty() && lanes.iter().all(kind), "{name}");
+                    assert!(cards.iter().all(|card| reaches(card, lanes)), "{name}");
+                }
+                Family::Fishbone {
+                    head,
+                    bones,
+                    causes,
+                } => {
+                    assert!([head, bones, causes].into_iter().all(kind), "{name}");
+                    assert!(
+                        reaches(bones, &[head]) && reaches(causes, &[bones]),
+                        "{name}"
+                    );
+                }
+            }
+        }
+        // Its prompt is written whole, whichever way it is asked.
+        for (directed, informed) in [(false, false), (true, false), (false, true), (true, true)] {
+            let system = prompt::system(each, directed, informed);
+            assert!(system.starts_with("You are "), "{}", of("prompt"));
+            assert!(
+                system.ends_with("Return only the JSON."),
+                "{}",
+                of("prompt")
+            );
+            let blanks = [
+                "{work}",
+                "{WORK}",
+                "{grounding}",
+                "{name}",
+                "{says}",
+                "{place}",
+                "{holds}",
+                "{cites}",
+                "{from}",
+                "{to}",
+                "{loops}",
+                "{shared}",
+            ];
+            let left: Vec<&str> = blanks
+                .into_iter()
+                .filter(|blank| system.contains(blank))
+                .collect();
+            assert_eq!(left, NOTHING, "{}", of("prompt"));
+            for held in each.kinds {
+                assert!(
+                    system.contains(&format!("- {}: {}", held.name, held.says)),
+                    "{}",
+                    of(held.name)
+                );
+            }
+        }
+        // Nothing made is nothing wanting: an expert is not sent to mend an empty page.
+        assert_eq!(wants(each, &[]), NOTHING, "{}", of("checks"));
+    }
+}
+
+#[test]
+fn a_swot_wants_each_quarter_filled_or_a_question_asked() {
+    use expert::swot::SWOT;
+    let mut ops = vec![add(
+        "list",
+        "strength",
+        "A mailing list of 4,000",
+        None,
+        &[1],
+    )];
+    assert_eq!(
+        wants(&SWOT, &ops),
+        ["no_weaknesses: ", "no_opportunities: ", "no_threats: "]
+    );
+    ops.push(add(
+        "thin",
+        "weakness",
+        "One person packs every order",
+        None,
+        &[1],
+    ));
+    ops.push(add(
+        "fees",
+        "threat",
+        "The marketplace raises its fees",
+        None,
+        &[1],
+    ));
+    assert_eq!(wants(&SWOT, &ops), ["no_opportunities: "]);
+    // Nobody said one: the expert asks, and what it asked answers for every empty quarter.
+    ops.push(ask("chances", &[], "What could the shop gain?", &[1]));
+    assert_eq!(wants(&SWOT, &ops), NOTHING);
+}
+
+#[test]
+fn a_canvas_wants_who_it_is_for_what_hurts_and_what_is_offered() {
+    use expert::canvas::CANVAS;
+    let mut ops = vec![add(
+        "makers",
+        "segment",
+        "People who sell what they make",
+        None,
+        &[1],
+    )];
+    assert_eq!(wants(&CANVAS, &ops), ["no_problem: ", "no_proposition: "]);
+    ops.push(add(
+        "fees",
+        "problem",
+        "Marketplaces take a fifth",
+        None,
+        &[1],
+    ));
+    ops.push(add(
+        "own",
+        "proposition",
+        "A shop of your own in an hour",
+        None,
+        &[1],
+    ));
+    assert_eq!(wants(&CANVAS, &ops), NOTHING);
+    let asked = [
+        add(
+            "makers",
+            "segment",
+            "People who sell what they make",
+            None,
+            &[1],
+        ),
+        ask(
+            "hurts",
+            &["makers"],
+            "What do they struggle with today?",
+            &[1],
+        ),
+    ];
+    assert_eq!(wants(&CANVAS, &asked), NOTHING);
+}
+
+#[test]
+fn a_decision_wants_more_than_one_option_and_each_weighed() {
+    use expert::decision::DECISION;
+    let mut ops = vec![
+        add("host", "decision", "Where to host the shop", None, &[1]),
+        add("own", "option", "Our own server", Some("host"), &[1]),
+    ];
+    assert_eq!(
+        wants(&DECISION, &ops),
+        ["one_option: own", "unweighed: own"]
+    );
+    ops.push(add(
+        "cheap",
+        "pro",
+        "A third of the price",
+        Some("own"),
+        &[1],
+    ));
+    assert_eq!(wants(&DECISION, &ops), ["one_option: own"]);
+    ops.push(add(
+        "stay",
+        "option",
+        "Stay where we are",
+        Some("host"),
+        &[1],
+    ));
+    assert_eq!(wants(&DECISION, &ops), ["unweighed: stay"]);
+    // A question about an option answers for what nobody said of it.
+    ops.push(ask("why", &["stay"], "What speaks for staying?", &[1]));
+    assert_eq!(wants(&DECISION, &ops), NOTHING);
+    ops.push(add("price", "decision", "What to charge", None, &[1]));
+    assert_eq!(wants(&DECISION, &ops), ["several: price"]);
+}
+
+#[test]
+fn a_cause_map_wants_one_problem_filled_families_and_a_fix() {
+    use expert::cause::CAUSE;
+    let mut ops = vec![add(
+        "one",
+        "cause",
+        "One person packs every order",
+        None,
+        &[1],
+    )];
+    assert_eq!(wants(&CAUSE, &ops), ["no_problem: ", "no_fix: "]);
+    ops.insert(
+        0,
+        add("late", "problem", "Orders went out late", None, &[1]),
+    );
+    ops.push(add("tools", "category", "Tools", Some("late"), &[]));
+    assert_eq!(wants(&CAUSE, &ops), ["bare_category: tools", "no_fix: "]);
+    ops.push(add(
+        "printer",
+        "cause",
+        "The label printer jammed",
+        Some("tools"),
+        &[1],
+    ));
+    ops.push(add(
+        "second",
+        "fix",
+        "Train a second packer",
+        Some("late"),
+        &[1],
+    ));
+    assert_eq!(wants(&CAUSE, &ops), NOTHING);
+    ops.push(add("returns", "problem", "Returns pile up", None, &[1]));
+    assert_eq!(wants(&CAUSE, &ops), ["several: returns"]);
+    // Asking what will change stands in for a fix nobody named.
+    let asked = [
+        add("late", "problem", "Orders went out late", None, &[1]),
+        add(
+            "one",
+            "cause",
+            "One person packs every order",
+            Some("late"),
+            &[1],
+        ),
+        ask(
+            "change",
+            &[],
+            "What will change so it does not happen again?",
+            &[1],
+        ),
+    ];
+    assert_eq!(wants(&CAUSE, &asked), NOTHING);
+}
+
+#[test]
+fn a_retrospective_wants_each_pain_addressed_and_each_action_owned() {
+    use expert::retro::RETRO;
+    let mut ops = vec![
+        add("handoffs", "pain", "Hand-offs lost a day each", None, &[1]),
+        add("pairing", "win", "Pairing caught bugs early", None, &[1]),
+        add(
+            "checklist",
+            "action",
+            "Write a hand-off checklist",
+            None,
+            &[1],
+        ),
+    ];
+    assert_eq!(
+        wants(&RETRO, &ops),
+        ["unaddressed: handoffs", "no_owner: checklist"]
+    );
+    ops.push(link("checklist", "handoffs", "addresses", ""));
+    assert_eq!(wants(&RETRO, &ops), ["no_owner: checklist"]);
+    ops.push(set("checklist", &[("owner", "Dana")]));
+    assert_eq!(wants(&RETRO, &ops), NOTHING);
+    let asked = [
+        add("handoffs", "pain", "Hand-offs lost a day each", None, &[1]),
+        ask(
+            "fix",
+            &["handoffs"],
+            "What will the team do about hand-offs?",
+            &[1],
+        ),
+    ];
+    assert_eq!(wants(&RETRO, &asked), NOTHING);
+}
+
+#[test]
+fn minutes_want_each_action_owned_and_no_topic_of_one_thing() {
+    use expert::minutes::MINUTES;
+    let mut ops = vec![
+        add("hosting", "topic", "Hosting", None, &[]),
+        add(
+            "move",
+            "decision",
+            "Move to our own server",
+            Some("hosting"),
+            &[1],
+        ),
+        add(
+            "quote",
+            "action",
+            "Get a quote for the server",
+            Some("hosting"),
+            &[1],
+        ),
+        add("fees", "topic", "Fees", None, &[]),
+        add(
+            "rise",
+            "point",
+            "Fees rose twice this year",
+            Some("fees"),
+            &[1],
+        ),
+    ];
+    assert_eq!(
+        wants(&MINUTES, &ops),
+        ["no_owner: quote", "thin_topic: fees"]
+    );
+    ops.push(set("quote", &[("owner", "Sam")]));
+    ops.push(add(
+        "again",
+        "point",
+        "Another rise is due in March",
+        Some("fees"),
+        &[1],
+    ));
+    assert_eq!(wants(&MINUTES, &ops), NOTHING);
+}
+
+#[test]
+fn an_architecture_wants_every_part_joined_to_another() {
+    use expert::architect::ARCHITECT;
+    let mut ops = vec![
+        add("shop", "component", "The shop", None, &[1]),
+        add("orders", "store", "Orders", None, &[1]),
+        add("bank", "external", "The bank", None, &[1]),
+        link("shop", "orders", "uses", "writes"),
+    ];
+    assert_eq!(wants(&ARCHITECT, &ops), ["alone: bank"]);
+    ops.push(ask("pays", &["bank"], "What talks to the bank?", &[1]));
+    assert_eq!(wants(&ARCHITECT, &ops), NOTHING);
+    ops.push(add("back", "system", "Back office", None, &[]));
+    ops.push(moved("orders", Some("back")));
+    assert_eq!(wants(&ARCHITECT, &ops), ["thin_system: back"]);
+    // One part alone is the whole architecture so far, and is not found alone.
+    let only = [add("shop", "component", "The shop", None, &[1])];
+    assert_eq!(wants(&ARCHITECT, &only), NOTHING);
+}
+
+#[test]
+fn a_brief_wants_a_summary_and_text_under_every_heading() {
+    use expert::writer::WRITER;
+    let said = |id: &str, kind: &str, label: &str, body: &str| {
+        Op::Add(Node {
+            body: body.into(),
+            ..node(id, kind, label, None, &[1])
+        })
+    };
+    let mut ops = vec![
+        said(
+            "why",
+            "section",
+            "Why move",
+            "Fees went up twice this year.",
+        ),
+        add("upkeep", "section", "Upkeep", None, &[1]),
+    ];
+    assert_eq!(wants(&WRITER, &ops), ["no_summary: ", "empty: upkeep"]);
+    ops.push(said(
+        "point",
+        "summary",
+        "Summary",
+        "The shop moves in December.",
+    ));
+    // A heading over other headings has its text under them.
+    ops.push(said(
+        "who",
+        "section",
+        "Who",
+        "Sam keeps the server running.",
+    ));
+    ops.push(moved("who", Some("upkeep")));
+    assert_eq!(wants(&WRITER, &ops), NOTHING);
 }

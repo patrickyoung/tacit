@@ -77,6 +77,10 @@ impl State {
             factor,
             [self.map_viewport[0] / 2.0, self.map_viewport[1] / 2.0],
         );
+        // The way back to actual size divides the zoom by itself, which may miss by a hair.
+        if (camera.zoom - 1.0).abs() < 1e-4 {
+            camera.zoom = 1.0;
+        }
         self.set_camera(camera);
     }
     /// The camera that shows all of `content` in a canvas of `viewport` points.
@@ -1786,7 +1790,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             });
         }
         let built = s.reading_artifact();
-        if !s.story && !s.reading_notes() && built.is_none() {
+        let making = s.making();
+        if !s.story && !s.reading_notes() && built.is_none() && !making {
             header = artwork(s, header);
         }
         // In an artifact, undo is the artifact's own: it takes back a build.
@@ -1801,7 +1806,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         if undo {
             header = header.child(kit::tool(Some(Icon::Undo), "Undo", "undo", State::undo));
         }
-        if (!empty || s.story) && !s.reading_notes() && built.is_none() {
+        if (!empty || s.story) && !s.reading_notes() && built.is_none() && !making {
             header = header.child(kit::tool(
                 Some(if s.story { Icon::Map } else { Icon::Thread }),
                 if s.story {
@@ -1818,6 +1823,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         room::view(s)
     } else if s.reading_artifact().is_some() {
         artifact::view(s)
+    } else if s.making() {
+        artifact::catalogue(s)
     } else if s.story {
         kit::stage(col().key("story"))
             .grow(1.0)

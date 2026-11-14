@@ -263,6 +263,7 @@ pub static PLANNER: Expert = Expert {
     id: "planner",
     artifact: "plan",
     name: "Plan",
+    says: "Who does what by when, and what waits for what.",
     method: 1,
     kinds: KINDS,
     links: LINKS,

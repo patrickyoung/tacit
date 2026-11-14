@@ -1,0 +1,188 @@
+//! What an expert makes of its own work, said where the work is read: what nobody said, as
+//! questions the user can answer; what its method finds wanting, which it can be asked to
+//! mend; and what the user told it to keep to. It stands over every view of the artifact.
+use super::*;
+use tacit::expert::Finding;
+
+impl State {
+    /// Whether what is told to the composer can be turned to the artifact being read.
+    fn can_answer(&self) -> bool {
+        !self.read_only && self.replay.is_none() && !self.desk.directed()
+    }
+    /// Opens the composer on an answer to an open question. What is typed or said there goes
+    /// to the artifact's expert, who settles the question with it.
+    pub(super) fn answer(&mut self, id: &str) {
+        let Some(expert) = self.reading_artifact() else {
+            return;
+        };
+        let asked = |artifact: &Arc<Artifact>| {
+            let asked = artifact.questions.iter().find(|asked| asked.id == id);
+            asked.map(|asked| asked.text.clone())
+        };
+        let Some(asked) = self.artifact(expert).and_then(asked) else {
+            return;
+        };
+        if !self.direction_mode {
+            self.toggle_direction();
+        }
+        if !self.can_answer() || !self.direction_mode {
+            return;
+        }
+        self.direction_draft
+            .replace_text(format!("Answer to “{asked}”: "));
+        self.direction_draft.focused = true;
+        self.draft.focused = false;
+        self.desk.told.clear();
+    }
+    /// Puts the review away, or brings it back: `open` is how it is to stand. This is the
+    /// app's to remember and no part of the artifact.
+    pub(in crate::ui) fn fold_review(&mut self, open: bool) {
+        if let Some(expert) = self.reading_artifact() {
+            self.desk.reviews.insert(expert.artifact, open);
+        }
+    }
+    /// Whether this expert's review is open: as the user last chose. Where they did not, it
+    /// is open when it has a column of its own, or when there is nothing else yet to read.
+    fn reviewing(&self, expert: &'static Expert) -> bool {
+        let bare = || {
+            self.artifact(expert)
+                .is_none_or(|made| made.nodes.is_empty())
+        };
+        let chosen = self.desk.reviews.get(expert.artifact).copied();
+        chosen.unwrap_or_else(|| roomy() || bare())
+    }
+}
+
+/// A finding as a reader meets it: what is wanting, and the names of what it is about. The
+/// expert is told the same with the nodes' ids, which mean nothing on a page.
+fn wanting(artifact: &Artifact, finding: &Finding) -> (String, String) {
+    let says = match finding.nodes.is_empty() {
+        true => finding.fact.trim_end_matches('.'),
+        false => finding.fact.rsplit_once(": ").map_or("", |(says, _)| says),
+    };
+    let named = finding.nodes.iter().filter_map(|id| artifact.node(id));
+    let mut names: Vec<&str> = named.map(|node| node.label.as_str()).collect();
+    let more = names.len().saturating_sub(4);
+    names.truncate(4);
+    let mut names = names.join(" · ");
+    if more > 0 {
+        names = format!("{names} and {more} more");
+    }
+    (says.to_owned(), names)
+}
+
+/// One line of the review: a mark, what it says, and under that what it is about.
+fn line(key: String, mark: &str, ink: Color, says: &str, about: &str) -> El {
+    let mut words = col().gap(2.0).grow(1.0).min_w(0.0).child(
+        text(says)
+            .font(TextStyle::new(13.0, 400.0))
+            .color(INK)
+            .wrap_anywhere(),
+    );
+    if !about.is_empty() {
+        words = words.child(label(about, 12.0, MUTED).wrap_anywhere());
+    }
+    row()
+        .key(key)
+        .gap(8.0)
+        .px(12.0)
+        .py(5.0)
+        .child(kit::caption(mark, 12.0, 700.0, ink))
+        .child(words)
+}
+
+/// The expert's review of what it built: its open questions, each with the way to answer it,
+/// what its method finds wanting with the way to have that mended, and the user's standing
+/// guidance. With it, whether it lists anything: put away or with nothing to say, it is one
+/// line.
+pub(super) fn review(s: &State, expert: &'static Expert, artifact: &Artifact) -> (El, bool) {
+    let findings = expert::findings(expert, artifact, &s.projection.session);
+    let (asked, wants) = (artifact.questions.len(), findings.len());
+    let who = expert.who();
+    let mut counts = vec![];
+    if asked > 0 {
+        counts.push(count(asked, "open question"));
+    }
+    if wants > 0 {
+        counts.push(format!("{} to mend", count(wants, "thing")));
+    }
+    let clear = counts.is_empty();
+    let summary = match clear {
+        true => "nothing open, and its checks pass".to_owned(),
+        false => counts.join(" · "),
+    };
+    let folded = !s.reviewing(expert);
+    let listed = !clear || !artifact.directions.is_empty();
+    let open = listed && !folded;
+    let summary = kit::caption(summary, 12.0, 500.0, MUTED).key("review-summary");
+    let who_says = kit::eyebrow(format!("{}’S REVIEW", who.to_uppercase()), INK);
+    let mut head = row()
+        .center_y()
+        .gap(8.0)
+        .pl(12.0)
+        .pr(4.0)
+        .min_h(32.0)
+        .child(kit::dot(if clear { GREEN } else { GOLD }));
+    // Put away, the review is one line: who, and how much there is. Open, the count has a
+    // line of its own, so a narrow card never cuts it short.
+    head = match open {
+        true => head.child(who_says.grow(1.0).min_w(0.0).truncate()),
+        false => head
+            .child(who_says)
+            .child(summary.clone().grow(1.0).min_w(0.0).truncate()),
+    };
+    if listed {
+        let title = if folded { "Show" } else { "Hide" };
+        head = head.child(kit::tool(None, title, "review-fold", move |s| {
+            s.fold_review(folded)
+        }));
+    }
+    let mut panel = kit::card(col().key("review"))
+        .max_w(MEASURE)
+        .ml(8.0)
+        .mt(10.0)
+        .py(4.0)
+        .child(head);
+    if !open {
+        return (panel, false);
+    }
+    panel = panel.child(summary.pl(28.0).pr(12.0).pb(4.0));
+    let free = s.can_build() && s.desk.busy().is_none();
+    for asked in &artifact.questions {
+        let answer = (s.can_answer() && free).then(|| {
+            let id = asked.id.clone();
+            let key = format!("answer-{}", asked.id);
+            kit::tool(None, "Answer", &key, move |s| s.answer(&id))
+                .fill(kit::tint(GOLD, 0.16))
+                .help(format!(
+                    "Type or say the answer below. {who} settles the question with it."
+                ))
+        });
+        panel = panel.child(question(s.library.as_deref(), artifact, asked, answer));
+    }
+    if wants > 0 {
+        panel = panel.child(heading("WHAT THE METHOD FINDS WANTING"));
+        for finding in &findings {
+            let (says, about) = wanting(artifact, finding);
+            let key = format!("finding-{}", finding.strain);
+            panel = panel.child(line(key, "!", RED, &says, &about));
+        }
+        if free {
+            let help = format!(
+                "{who} looks again at what its checks found. Nothing new is read; the {} goes to the model.",
+                expert.noun()
+            );
+            let mend = kit::tool(Some(Icon::Retry), "Mend these", "mend", move |s| {
+                s.build(expert)
+            });
+            panel = panel.child(row().px(6.0).pb(2.0).child(mend.help(help)));
+        }
+    }
+    if !artifact.directions.is_empty() {
+        panel = panel.child(heading("KEPT AS YOU ASKED"));
+        for (index, direction) in artifact.directions.iter().enumerate() {
+            panel = panel.child(line(format!("kept-{index}"), "›", GREEN, direction, ""));
+        }
+    }
+    (panel.pb(8.0), true)
+}

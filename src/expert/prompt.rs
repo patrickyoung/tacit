@@ -187,7 +187,7 @@ pub fn system(expert: &Expert, directed: bool, informed: bool) -> String {
         .replace("{ask follows}", ask)
         .replace("{grounding}", expert.grounding)
         .replace("{WORK}", &expert.name.to_uppercase())
-        .replace("{work}", &expert.name.to_lowercase());
+        .replace("{work}", &expert.noun());
     format!("{}\n\n{}\n{shared}", expert.builder, vocabulary(expert))
 }
 

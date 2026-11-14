@@ -345,14 +345,26 @@ fn main() {
                 ("dropping", |s| *s = ui::State::dropping_demo()),
                 ("knowledge", |s| *s = ui::State::knowledge_demo()),
                 ("room", |s| *s = ui::State::room_demo()),
-                ("plan", |s| *s = ui::State::plan_demo()),
+                ("plan", |s| *s = ui::State::plan_demo().staffed()),
                 ("planned", |s| *s = ui::State::planned_demo()),
                 ("plan-tasks", |s| *s = ui::State::plan_view_demo("Tasks")),
                 ("plan-timeline", |s| {
                     *s = ui::State::plan_view_demo("Timeline")
                 }),
                 ("plan-directed", |s| *s = ui::State::directed_demo()),
-                ("process", |s| *s = ui::State::process_demo()),
+                ("process", |s| *s = ui::State::process_demo().staffed()),
+                ("make", |s| *s = ui::State::make_demo()),
+                ("swot", |s| *s = ui::State::swot_demo().staffed()),
+                ("canvas", |s| *s = ui::State::canvas_demo().staffed()),
+                ("retro", |s| *s = ui::State::retro_demo().staffed()),
+                ("causes", |s| *s = ui::State::causes_demo().staffed()),
+                ("decision", |s| *s = ui::State::decision_demo().staffed()),
+                ("minutes", |s| *s = ui::State::minutes_demo().staffed()),
+                ("architecture", |s| {
+                    *s = ui::State::architecture_demo().staffed()
+                }),
+                ("brief", |s| *s = ui::State::brief_demo().staffed()),
+                ("saved", |s| *s = ui::State::saved_demo()),
                 ("answer", |s| *s = ui::State::answer_demo()),
                 ("file", |s| *s = ui::State::file_demo()),
                 ("art-draw", |s| *s = ui::State::art_demo()),

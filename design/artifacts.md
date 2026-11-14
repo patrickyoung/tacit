@@ -1,6 +1,7 @@
 # Artifacts: one conversation, many outputs
 
-Status: design settled 2026-11-13. All seven steps of the build order are built. Where the
+Status: design settled 2026-11-13. All ten steps of the build order are built: ten experts,
+eight layout families, the page of what could be made and the expert's review. Where the
 build chose differently from the first design, this text says what was built. No step
 changes the mind map, its agent, or an existing journal.
 
@@ -140,7 +141,7 @@ New knowledge over the same loop is a new expert. A different loop or different 
 new agent: the researcher, the artist and the librarian stay agents.
 
 A definition has six parts, and names the outputs its structure can be drawn as. These are
-the two built so far:
+the first two of the ten built:
 
 | Part | Planner | Process designer |
 |---|---|---|
@@ -151,6 +152,26 @@ the two built so far:
 | Questions | Who owns it, by when, how long, what done means, which comes first. | Who does each step, and what happens at each fork. |
 | Eval | A made-up planning talk with a correction, a hedge, a dependency said in passing, a tangent, a repeat, and a task nobody owns. | A made-up talk about how a refund goes, with a fork, a way back, a correction, a repeat, a tangent, a step that was only floated, and a step nobody was given. |
 | Outputs | Work breakdown (outline), task table, timeline, risk list. Markdown and CSV. | Procedure (outline), flow (graph), step table. Markdown and CSV. |
+
+The other eight are definitions of the same shape, each in a file of its own under
+`src/expert/`:
+
+| Expert | Artifact | Kinds | Would not hand over | Outputs |
+|---|---|---|---|---|
+| Minute taker | minutes | topic, point, decision, action | An action nobody owns; a topic holding fewer than two things. | Minutes (outline), actions and decisions (tables). |
+| Decision analyst | decision | decision, criterion, option, pro, con | One option only; an option nothing speaks for or against; several decisions at once. | Options (lanes), outline. |
+| Strategist | swot | strength, weakness, opportunity, threat, response | A square nothing was said for. | SWOT (board), list. |
+| Venture analyst | canvas | problem, segment, proposition, solution, channel, revenue, cost, metric, advantage | No customer, no problem, or no offer. | Canvas (board), list. |
+| Facilitator | retro | win, pain, idea, action; an idea or action addresses a pain | A pain nothing addresses; an action nobody owns. | Board, actions (table), list. |
+| Investigator | causes | problem, category, cause, fix | No problem or several; a family with no cause; no fix. | Fishbone, whys (outline), fixes (table). |
+| Architect | architecture | system, component, store, external, constraint; one uses another | A part nothing talks to; a system grouping fewer than two parts. | Diagram (graph), parts (table), outline. |
+| Writer | brief | summary, section | No summary; a section with no prose. | Document, outline. |
+
+None of them needed a change to the loop, the journal or the answer shape. Four needed a
+layout no expert had asked for yet, and each of those is a family written once (see
+Families). One eval serves all ten: `examples/expert_eval.rs` builds any expert named from
+one made-up meeting that wanders across every expert's subject, and scores it by what its
+items cite.
 
 Every artifact is also checked for a node whose cited thoughts are gone
 (`expert::findings`), whichever expert keeps it.
@@ -163,6 +184,7 @@ pub struct Expert {
     pub id: &'static str,          // "planner"
     pub artifact: &'static str,    // "plan"
     pub name: &'static str,        // "Plan": what the app calls it
+    pub says: &'static str,        // what it makes, in a line: said where it is offered
     pub method: u32,
     pub kinds: &'static [Kind],    // name, what may hold it, its attributes, whether it must cite
     pub links: &'static [LinkKind],
@@ -179,8 +201,8 @@ reads (`Reads`: text, a calendar day, a level, a span of time). A live turn hold
 that, so a view can place most of them. `Expert::check` holds a definition to its own rules,
 and a test runs it over every expert.
 
-The loop takes an `&Expert`. The Planner is its first value and the process designer its
-second (`expert::ALL`). All experts answer in one shape (what to add, change, move, remove,
+The loop takes an `&Expert`. The Planner is its first value, the process designer its
+second, and eight more follow (`expert::ALL`). All experts answer in one shape (what to add, change, move, remove,
 link, ask, settle), with the vocabulary as the allowed values, and one reader turns that
 answer into `Op`s. If an eval shows a generic answer shape costs quality, an expert may
 bring its own. Neither eval has shown it.
@@ -323,13 +345,27 @@ every answer the same two fields, `OPEN` and `follows`.
 ## In the app
 
 - **Tabs on the stage.** "Map" stands at the top of the centre view, with a tab for each
-  artifact that is there or being built ("Plan", "Process"). Beside them stands a "Create"
-  for each expert that has built nothing yet ("Create plan", "Create process"), while there
-  is something said to read. A build shows its progress on its tab. Building is offered
-  only with an OpenRouter key and a writable session; an artifact that is there can be read
-  without either. The first design put one tool in the header, which has no room to give.
-  Tabs keep the map and each artifact one press apart, and each further expert is one more
-  tab.
+  artifact that is there or being built ("Plan", "Process"), and last "Make…". A build
+  shows its progress on its tab. The first design put one tool in the header, which has no
+  room to give, and the second a "Create" beside the tabs for each expert, which two
+  experts fitted and ten do not.
+- **The page of what could be made.** "Make…" opens a card for each expert in place of the
+  map: a small drawing of what it makes, its name, a line on what it is for, the outputs it
+  is read as, and where it stands ("Not made yet", "Made · 14 items", "Made · 3 things
+  said since"). "Create" builds it, "Update" brings it up to what was said since, and a made
+  card opens when pressed. The drawing is the family of the expert's first view, drawn
+  small, so a new expert has a card without a line of code. Building is offered only with
+  an OpenRouter key and a writable session; an artifact that is there can be read without
+  either. A window too short for every row puts the names and the tools above the
+  drawings, so a row that is cut off can still be read and asked for.
+- **The expert's review.** Beside every view of an artifact stands what its expert makes of
+  its own work: the open questions, each with "Answer", which opens the composer's second
+  mode on that question so that the answer can be typed or said; what its checks find
+  wanting, in a reader's words with the items named, and "Mend these", which sends the
+  expert back to them without reading anything new; and the user's standing guidance. It
+  has a column of its own where the window is wide and stands above the view where it is
+  not. With nothing to say it is one line, and it folds to one line when asked. Whether it
+  is folded is app state.
 - **One build at a time**, whichever expert's. While it runs nothing else is offered, and
   the composer says whose build it waits for. Each artifact keeps its own progress, its own
   failure and its own spend, and shows them on its own page.
@@ -386,14 +422,19 @@ View code is written once per layout family, not per expert.
 | Table | Nodes of chosen kinds as rows, attributes as columns | Task list, risk list, decision log | Built |
 | Timeline | Nodes with a start and an end on a time axis, links as arrows | Gantt, roadmap | Built |
 | Graph | Nodes as boxes, links as arrows | Flow chart, concept map, component diagram | Built |
-| Board | Nodes grouped by an attribute | Sticky clusters; by owner, by status | Later |
+| Board | Nodes as cards in the named cells of a grid, a cell to some kinds | SWOT, lean canvas, retrospective, any matrix or canvas | Built |
+| Lanes | A column for each node of some kinds, with what sits under it as cards | Options with pros and cons, a kanban, a comparison | Built |
+| Fishbone | One node at the head, a bone for each family, causes along the bones | Ishikawa diagram | Built |
+| Document | A node as a heading with its text under it | Brief, memo, report, specification | Built |
 
-A radial or fishbone drawing is the tree drawn another way: new code, but no new structure.
-`workspace::canvas` already gives any sheet pan, zoom and fit.
+A fishbone is the tree drawn another way: new code, but no new structure. So were the
+board, the lanes and the document. `workspace::canvas` already gives any sheet pan, zoom
+and fit.
 
 A family is two pieces of code. `src/output.rs` lays it out as plain values (`table`,
-`timeline`, `ticks`, `graph`) and prints the exports (`markdown`, `csv`). It is pure, and
-its tests need no window. `src/ui/artifact.rs` draws what those return.
+`timeline`, `ticks`, `graph`, `board`, `lanes`, `fishbone`) and prints the exports
+(`markdown`, `pinned`, `laned`, `document`, `csv`). It is pure, and its tests need no
+window. `src/ui/artifact.rs` and `src/ui/artifact/board.rs` draw what those return.
 
 ### Bindings
 
@@ -466,6 +507,22 @@ a node to what follows it.
   never cut off: the boxes narrow, a long name wraps onto a second line, and an answer
   keeps to half a box's place, cut short beyond it. What a selected box rests on is read
   under the diagram, since a box cannot grow.
+- **Board.** A definition places its cells on a grid by column, row and size, so the SWOT
+  is two by two and the lean canvas its nine boxes in the usual places. A cell holds the
+  nodes of its kinds as cards, in the artifact's order, with a count. A cell nothing was
+  said for reads "Nothing was said." and is never filled in. A link between two cards is
+  said on the card it runs from ("addresses Testing was squeezed"). A page too narrow for
+  the grid stacks the cells in reading order. Its Markdown is a section to a cell and a
+  list item to a card.
+- **Lanes.** A lane for each node of the lane kinds, headed by that node with its
+  attributes, and under it its cards, each named by its kind in that kind's colour. Its
+  Markdown is a section to a lane.
+- **Fishbone.** The head stands at the right with the spine running to it, and the bones
+  go off above and below in turn, each named at its end, with its causes along it. A cause
+  behind a cause is listed under it. A window too narrow for bones lists them.
+- **Document.** A node is a heading as deep as it sits, with its text as paragraphs under
+  it, on a page of reading width. Its Markdown is the same document, with the open
+  questions at its end.
 - **Markdown** prints the whole artifact: the title, the open questions, then the tree as a
   nested list with each node's attributes and links. Text that would read as markup is
   escaped. The words a node rests on are not printed: the file carries what was made, not
@@ -560,6 +617,9 @@ Each step ends with tests and leaves the app working.
 | 5 | Direction: `Guided`, standing guidance, `kept`. | An instruction changes the plan, and a later update leaves what you decided alone. | Built |
 | 6 | Grounding: the knowledge base briefs the builder; notes are cited (`follows`). | A plan built with a filed checklist follows it and says where it did. | Built |
 | 7 | The second expert, as a definition only: the process designer (`src/expert/process.rs`), the Graph family it binds to, and its eval (`examples/process_eval.rs`, on the bench both evals now share, `examples/eval/`). It is the better test: it leans on links and a graph layout, which the planner barely uses. | Whatever needed new code shows what the definition lacked. Fix the definition. | Built |
+| 8 | Four more families (Board, Lanes, Fishbone, Document) and eight more experts, each a definition and its checks: `src/expert/{minutes,decision,swot,canvas,retro,cause,architect,writer}.rs`. | Every expert passes `Expert::check`, every view of every artifact keeps inside its page at any width, and none needed a change to the loop or the journal. | Built |
+| 9 | The page of what could be made and the expert's review (`src/ui/artifact/catalogue.rs`, `review.rs`). | Any expert is one press from the map. A question is answered where it is asked, and what the checks find is said and can be mended. | Built |
+| 10 | One eval for any expert (`examples/expert_eval.rs`) and a scene that shows a saved build as the app does (`--scene saved`). | Each of the eight new experts builds from the shared meeting, meets every check, and is looked at in the app. | Built: one run each |
 
 Steps 1 to 3 give the first usable artifact.
 
@@ -569,6 +629,8 @@ Steps 1 to 3 give the first usable artifact.
 |---|---|---|
 | First expert | Planner | It exercises kinds, attributes, dependencies, questions, and several outputs from one structure. |
 | Second expert | Process designer | It leans on links, loops and a graph layout, which the planner barely uses. |
+| Where experts are offered | A page of cards behind "Make…" | A tool for each beside the tabs fitted two experts and not ten. |
+| What a method leaves out | What is not its matter, even when said | An architecture holds the system and not the team's jobs or its prices. The first live build of the architect took those for constraints, so its method now says so, and the eval checks it. |
 | Builds at once | One, whichever expert's | The simplest rule that holds. The next can be asked for as soon as the first is over. |
 | What experts read | Everything said, including what the map parked | An aside for the map can be a task for the plan. |
 | Artifact views in the recording | Left out for now | The knowledge room's precedent; the edits are journaled regardless. |
@@ -586,6 +648,10 @@ Steps 1 to 3 give the first usable artifact.
 - Keeping a second artifact live while speaking (needs the pacing generalised).
 - An eval of a process built on a filed procedure, and of a directed turn for either
   expert.
+- More than one run on one talk for each of the eight newer experts, and a directed turn
+  and a grounded build of each.
+- A family, a check or an expert that is not compiled in. Experts are a list in code,
+  families a closed enum and checks functions; a definition is data but for its checks.
 - Pattern uploads.
 - A long dropped document transformed from its full text, not from the reader's statements.
 - Neutral wording for the listener ("for a professional mind mapper"), re-measured with
@@ -611,7 +677,8 @@ Steps 1 to 3 give the first usable artifact.
 - A timeline needs nothing new from Rune. The map sheet already places elements with
   `.absolute` and draws with `.line`, `.stroke_path` and `.fill_path`.
 - With the second expert, the stage gained one more tab, and one more "Create" beside the
-  tabs until its artifact exists.
+  tabs until its artifact exists. With ten, the "Create" tools moved to the page behind
+  "Make…".
 - A graph needs nothing new from Rune either: its boxes are placed with `.absolute`, and
   its arrows are one `Shape` of strokes and filled tips on a canvas.
 - A kind's colour in a graph is its place among the definition's kinds, from five inks. A

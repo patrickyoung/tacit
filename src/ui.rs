@@ -73,6 +73,18 @@ const RED: Color = Color {
     b: 0.048172,
     a: 1.0,
 };
+const VIOLET: Color = Color {
+    r: 0.1945,
+    g: 0.0497,
+    b: 0.552,
+    a: 1.0,
+};
+const TEAL: Color = Color {
+    r: 0.0044,
+    g: 0.1945,
+    b: 0.2384,
+    a: 1.0,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VoiceState {
@@ -4372,7 +4384,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 }
 pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let reading = s.room.open || s.reading_artifact().is_some();
+    let reading = s.room.open || s.reading_artifact().is_some() || s.making();
     if s.modern_ui && s.replay.is_none() && !s.story && !reading {
         match event.key {
             Key::Command('+') | Key::Command('=') => {
@@ -4410,6 +4422,10 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if s.reading_notes() {
                 s.room_back();
+                return true;
+            }
+            if s.making() {
+                s.close_artifact();
                 return true;
             }
             if s.reading_artifact().is_some() {
@@ -5040,6 +5056,25 @@ mod tests {
     fn click(rt: &mut Runtime<State>, key: &str) {
         // Let newly inserted controls finish their entry animation before hit testing.
         rt.frame(1.0);
+        // What is not made yet is asked for on the page of what could be made.
+        if key.starts_with("build-") && rt.find(key).is_none() && rt.find("make").is_some() {
+            click(rt, "make");
+            // The page has only just come in, and so have its cards.
+            rt.frame(1.5);
+        }
+        // A card below the fold is scrolled to, as a reader would.
+        let card = key.starts_with("build-") || key.starts_with("open-");
+        if card && rt.find("catalogue-page").is_some() {
+            let (_, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            let page = tests::rect(rt, "catalogue-page");
+            let below = y + 40.0 - (page[1] + page[3]);
+            if below > 0.0 {
+                let over = (page[0] + page[2] / 2.0, page[1] + page[3] / 2.0);
+                let wheel = rune::WheelEvent::new(0.0, -below);
+                rt.wheel_event(wheel.at(over.0, over.1).precise(true));
+                rt.frame(1.5);
+            }
+        }
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -7148,7 +7183,8 @@ mod tests {
                 rt.frame(1.0);
                 rt.frame(1.0);
                 // A plan to ask for, or a plan to read.
-                assert_eq!(rt.find("build-plan").is_some(), !planned);
+                assert_eq!(offer(&mut rt, "build-plan").is_some(), !planned);
+                assert!(rt.find("make").is_some());
                 assert_eq!(rt.find("view-plan").is_some(), planned);
                 let elements = rt.elements();
                 let rect = |key: &str| {
@@ -7492,7 +7528,7 @@ mod tests {
             });
             rt.frame(1.0);
             rt.frame(1.0);
-            assert!(rt.find("build-plan").is_some());
+            assert!(offer(&mut rt, "build-plan").is_some());
             let mut all = row(&rt, &["art-compose", "art-style", "undo", "toggle-story"]);
             click(&mut rt, "art-compose");
             rt.frame(1.0);
@@ -8468,6 +8504,28 @@ mod tests {
         vec![part(ops, 7)]
     }
     /// Whether these words are on screen.
+    /// Whether a build is offered: on the page being read, or on the page of what could be
+    /// made. `Some` when it is, as `find` would say of a key on screen.
+    fn offer(rt: &mut Runtime<State>, key: &str) -> Option<()> {
+        rt.frame(1.0);
+        if rt.find(key).is_some() {
+            return Some(());
+        }
+        rt.find("make")?;
+        let (open, picked) = (rt.state.reading_artifact(), rt.state.desk.picked.clone());
+        rt.state.open_catalogue();
+        rt.invalidate();
+        rt.frame(1.0);
+        let found = rt.find(key).map(|_| ());
+        match open {
+            Some(expert) => rt.state.open_artifact(expert),
+            None => rt.state.close_artifact(),
+        }
+        rt.state.desk.picked = picked;
+        rt.invalidate();
+        rt.frame(1.0);
+        found
+    }
     fn shows(rt: &Runtime<State>, words: &str) -> bool {
         let elements = rt.elements();
         let mut texts = elements.iter().filter(|e| !e.exiting);
@@ -8483,7 +8541,7 @@ mod tests {
         use tacit::expert::worker::{Outcome, Response};
         let mut rt = runtime((1280.0, 860.0));
         // With nobody to build it, nothing offers a plan.
-        assert!(rt.find("artifacts").is_none());
+        assert!(offer(&mut rt, "build-plan").is_none());
         let (requests, responses) = builder(&mut rt.state);
         rt.invalidate();
         let before = rt.state.projection.session.clone();
@@ -8496,7 +8554,7 @@ mod tests {
         assert!(asked.session == before && asked.current.is_none());
         assert!(asked.calendar.today.is_some());
         assert!(rt.find("artifact-progress").is_some() && rt.find("artifact-doing").is_some());
-        assert!(rt.find("build-plan").is_none() && rt.find("undo").is_none());
+        assert!(offer(&mut rt, "build-plan").is_none() && rt.find("undo").is_none());
         // One build at a time: asking again asks nothing.
         rt.state.build(asked.expert);
         assert!(requests.try_recv().is_err());
@@ -8538,12 +8596,12 @@ mod tests {
             (2, 1, 7)
         );
         // Everything said has been read, so nothing offers to read it again.
-        assert!(rt.find("build-plan").is_none() && rt.find("artifact-behind").is_none());
+        assert!(offer(&mut rt, "build-plan").is_none() && rt.find("artifact-behind").is_none());
         // The map is untouched, and the two are one press apart.
         assert_eq!(rt.state.projection.session, before);
         click(&mut rt, "view-map");
         assert!(rt.find("map").is_some() && rt.find("artifact").is_none());
-        assert!(rt.find("build-plan").is_none());
+        assert!(offer(&mut rt, "build-plan").is_none());
         click(&mut rt, "view-plan");
         assert!(rt.find("artifact").is_some() && rt.find("map").is_none());
     }
@@ -8563,7 +8621,7 @@ mod tests {
         assert_eq!(rt.state.projection.session.thoughts.len(), 6);
         assert_eq!(rt.state.artifact(expert), Some(&first));
         click(&mut rt, "view-plan");
-        assert!(rt.find("build-plan").is_none() && rt.find("artifact-behind").is_none());
+        assert!(offer(&mut rt, "build-plan").is_none() && rt.find("artifact-behind").is_none());
 
         // What is said under the plan leaves it behind, and an update reads only that.
         say(&mut rt, "Sam will run the server audit");
@@ -8577,19 +8635,19 @@ mod tests {
         assert_eq!(update.current.as_ref(), Some(&first));
         assert_eq!(update.session, said);
         assert_eq!(rt.state.artifact(expert).unwrap().nodes.len(), 3);
-        assert!(rt.find("build-plan").is_none() && rt.find("artifact-behind").is_none());
+        assert!(offer(&mut rt, "build-plan").is_none() && rt.find("artifact-behind").is_none());
 
         // One undo takes back the update. What was said stays said, so the plan is behind.
         click(&mut rt, "undo");
         assert_eq!(rt.state.artifact(expert), Some(&first));
         assert_eq!(rt.state.projection.session, said);
-        assert!(rt.find("artifact-behind").is_some() && rt.find("build-plan").is_some());
+        assert!(rt.find("artifact-behind").is_some() && offer(&mut rt, "build-plan").is_some());
         // The next takes back the first build whole, both of its parts. Nothing is left to
         // read, so the map is back.
         click(&mut rt, "undo");
         assert!(rt.state.artifact(expert).is_none());
         assert!(rt.find("map").is_some() && rt.find("artifact").is_none());
-        assert!(rt.find("build-plan").is_some() && rt.find("view-plan").is_none());
+        assert!(offer(&mut rt, "build-plan").is_some() && rt.find("view-plan").is_none());
         assert_eq!(rt.state.projection.session, said);
         // And undo is the map's again.
         click(&mut rt, "undo");
@@ -8635,7 +8693,7 @@ mod tests {
         assert!(rt.find("artifact-failure").is_some() && rt.find("node-fewer").is_some());
         assert_eq!(rt.state.artifact(again.expert).unwrap().seen, 4);
         // The rest is still to read, and what was kept can be taken back.
-        assert!(rt.find("build-plan").is_some());
+        assert!(offer(&mut rt, "build-plan").is_some());
         click(&mut rt, "undo");
         assert!(rt.state.artifact(again.expert).is_none() && rt.find("map").is_some());
 
@@ -8644,7 +8702,7 @@ mod tests {
         click(&mut rt, "build-plan");
         assert!(rt.state.builder.is_none() && rt.find("artifact-progress").is_none());
         assert!(shows(&rt, "The planner has stopped"));
-        assert!(rt.find("build-plan").is_none());
+        assert!(offer(&mut rt, "build-plan").is_none());
     }
     #[test]
     fn a_part_the_plan_cannot_take_ends_the_build_and_harms_nothing() {
@@ -8687,7 +8745,7 @@ mod tests {
         let _nobody = builder(&mut rt.state);
         rt.invalidate();
         rt.frame(0.1);
-        assert!(rt.state.can_build() && rt.find("build-plan").is_none());
+        assert!(rt.state.can_build() && offer(&mut rt, "build-plan").is_none());
 
         // A plan built in a session that is kept is in its journal, part by part.
         let dir = tempfile::tempdir().unwrap();
@@ -8724,12 +8782,12 @@ mod tests {
         // A session that cannot be edited still reads its plan, and builds nothing.
         say(&mut rt, "Sam will run the server audit");
         click(&mut rt, "view-plan");
-        assert!(rt.find("build-plan").is_some());
+        assert!(offer(&mut rt, "build-plan").is_some());
         rt.state.read_only = true;
         rt.invalidate();
         rt.frame(1.0);
         assert!(rt.find("artifact").is_some() && rt.find("node-owners").is_some());
-        assert!(rt.find("build-plan").is_none() && rt.find("undo").is_none());
+        assert!(offer(&mut rt, "build-plan").is_none() && rt.find("undo").is_none());
         rt.state.build(expert);
         rt.state.undo();
         assert!(planner.0.try_recv().is_err());
@@ -8740,9 +8798,9 @@ mod tests {
         rt.state.close_artifact();
         rt.invalidate();
         rt.frame(0.1);
-        assert!(rt.find("build-plan").is_none());
+        assert!(offer(&mut rt, "build-plan").is_none());
         click(&mut rt, "view-plan");
-        assert!(rt.find("artifact").is_some() && rt.find("build-plan").is_none());
+        assert!(rt.find("artifact").is_some() && offer(&mut rt, "build-plan").is_none());
     }
     #[test]
     fn a_build_waits_for_what_was_just_said_and_starts_without_taking_the_screen() {
@@ -8848,7 +8906,7 @@ mod tests {
 
         // Words taken off the map are shown as removed, and what rested on them alone
         // says so. That is something an update can mend.
-        assert!(rt.find("build-plan").is_none());
+        assert!(offer(&mut rt, "build-plan").is_none());
         for id in [1, 2] {
             rt.state.selected = Some(id);
             rt.state.remove_selected();
@@ -8859,7 +8917,7 @@ mod tests {
         assert!(shows(&rt, &format!("#2 “{second}” · since removed")));
         assert!(shows(&rt, &format!("#4 “{fourth}”")) && !shows(&rt, &format!("#4 “{fourth}” ·")));
         assert!(shows(&rt, "source removed") && rt.find("artifact-behind").is_some());
-        assert!(rt.find("build-plan").is_some());
+        assert!(offer(&mut rt, "build-plan").is_some());
         assert_eq!(rt.state.artifact(expert).unwrap().nodes.len(), 4);
     }
     #[test]
@@ -9057,12 +9115,15 @@ mod tests {
         }
         assert!(left(&rt, "Owner") < left(&rt, "Start") && left(&rt, "Start") < left(&rt, "Due"));
         // The task that was picked is still the one whose sources are read. The questions are
-        // counted in every view and listed with the outline.
+        // counted and listed over every view, in the planner's review.
         assert!(rt.find("sources-one-owner").is_some());
-        assert!(rt.find("question-hybrid-days").is_none() && shows(&rt, "3 open questions"));
+        assert!(rt.find("question-hybrid-days").is_some() && shows(&rt, "3 open questions"));
 
         // The same plan on a timeline: a bar from a task's first day through its last, and a
-        // marker on the day of a task that has only the one.
+        // marker on the day of a task that has only the one. With the review put away the
+        // chart has the whole page.
+        click(&mut rt, "review-fold");
+        assert!(rt.find("question-hybrid-days").is_none() && shows(&rt, "3 open questions"));
         click(&mut rt, "output-2");
         assert!(rt.find("timeline").is_some() && rt.find("table").is_none());
         let track = rect(&rt, "timeline-arrows");
@@ -9372,6 +9433,11 @@ mod tests {
         assert!(shows(&rt, "source removed") && shows(&rt, "assumed"));
         assert!(rt.find("artifact-behind").is_some() && rt.find("sources-years").is_some());
 
+        // A page this narrow has no column for the planner's review: it is one line over
+        // what is read until it is asked for. Open, it is over every view.
+        assert!(rt.find("question-whose").is_none() && shows(&rt, "2 open questions"));
+        click(&mut rt, "review-fold");
+        assert!(rt.find("question-whose").is_some());
         for (index, view) in tacit::expert::planner::PLANNER.views.iter().enumerate() {
             click(&mut rt, &format!("output-{index}"));
             let name = view.name;
@@ -9403,9 +9469,9 @@ mod tests {
                 .collect();
             let expected: &[usize] = match name {
                 "Work breakdown" => &[0, 1, 2],
-                "Tasks" => &[0, 3],
-                "Timeline" => &[0],
-                _ => &[1, 3, 4],
+                "Tasks" => &[0, 2, 3],
+                "Timeline" => &[0, 2],
+                _ => &[1, 2, 3, 4],
             };
             assert_eq!(stand, expected, "{name}");
             for at in stand.into_iter().filter(|at| *at < 3) {
@@ -10023,7 +10089,7 @@ mod tests {
         );
         // Each expert is asked for by its own tool, and nothing is read but the map.
         for key in ["build-plan", "build-process"] {
-            assert!(rt.find(key).is_some(), "{key}");
+            assert!(offer(&mut rt, key).is_some(), "{key}");
         }
         for key in ["view-plan", "view-process"] {
             assert!(rt.find(key).is_none(), "{key}");
@@ -10036,8 +10102,8 @@ mod tests {
         assert!(built.contains_key("process") && !built.contains_key("plan"));
         assert!(shows(&rt, "Deciding in a meeting") && rt.find("node-decide").is_some());
         // It has its tab now. The plan is still to ask for.
-        assert!(rt.find("view-process").is_some() && rt.find("build-process").is_none());
-        assert!(rt.find("build-plan").is_some() && rt.find("view-plan").is_none());
+        assert!(rt.find("view-process").is_some() && offer(&mut rt, "build-process").is_none());
+        assert!(offer(&mut rt, "build-plan").is_some() && rt.find("view-plan").is_none());
         // The plan is built by the planner, from nothing: it is no update of the process.
         let asked = plan(&mut rt, &desk, first_plan());
         assert_eq!(asked.expert.id, "planner");
@@ -10061,7 +10127,7 @@ mod tests {
         click(&mut rt, "undo");
         assert!(rt.state.artifact(designer).is_none() && rt.state.artifact(planner).is_some());
         assert!(rt.find("map").is_some() && rt.find("artifact").is_none());
-        assert!(rt.find("build-process").is_some() && rt.find("view-process").is_none());
+        assert!(offer(&mut rt, "build-process").is_some() && rt.find("view-process").is_none());
         click(&mut rt, "view-plan");
         assert!(rt.find("node-owners").is_some());
     }
@@ -10087,7 +10153,7 @@ mod tests {
         click(&mut rt, "build-process");
         let job = desk.0.try_recv().unwrap().job;
         assert!(rt.find("view-process").is_some() && rt.find("artifact-doing").is_some());
-        assert!(rt.find("view-plan").is_none() && rt.find("build-plan").is_none());
+        assert!(rt.find("view-plan").is_none() && offer(&mut rt, "build-plan").is_none());
         // It is built, and its page says what that cost.
         tell(&mut rt, job, first_process().remove(0));
         tell(
@@ -10098,7 +10164,7 @@ mod tests {
         assert!(shows(&rt, "$0.0021") && rt.find("artifact-progress").is_none());
         // More is said. The process is behind now, and its page offers to bring it up to date.
         say(&mut rt, "Somebody sends the minutes round");
-        assert!(rt.find("artifact-behind").is_some() && rt.find("build-process").is_some());
+        assert!(rt.find("artifact-behind").is_some() && offer(&mut rt, "build-process").is_some());
         // The plan is asked for from there. Its page says what the planner is doing, and
         // nothing of what the process cost.
         click(&mut rt, "build-plan");
@@ -10109,7 +10175,7 @@ mod tests {
         click(&mut rt, "view-process");
         assert!(rt.find("artifact-doing").is_none() && rt.find("artifact-progress").is_some());
         assert!(shows(&rt, "$0.0021") && rt.find("node-decide").is_some());
-        assert!(rt.find("artifact-behind").is_some() && rt.find("build-process").is_none());
+        assert!(rt.find("artifact-behind").is_some() && offer(&mut rt, "build-process").is_none());
 
         // The plan's build stops short after one part. The process's page says nothing of
         // it, and offers its update again.
@@ -10119,7 +10185,7 @@ mod tests {
         tell(&mut rt, job, done(Some(lost), cost));
         assert!(rt.find("artifact-failure").is_none() && rt.find("artifact-progress").is_none());
         assert!(shows(&rt, "$0.0021") && !shows(&rt, "$0.0100"));
-        assert!(rt.find("build-process").is_some());
+        assert!(offer(&mut rt, "build-process").is_some());
         // The plan's page says why it stopped short, and what the plan cost.
         click(&mut rt, "view-plan");
         assert!(rt.find("artifact-failure").is_some() && rt.find("node-fewer").is_some());
@@ -10591,10 +10657,11 @@ mod tests {
             "{graph:?}"
         );
 
-        // With more said, the bar holds the map, the process, the ask for a plan and the
-        // ask to bring the process up to date. All of it keeps inside the window.
+        // With more said, the bar holds the map, the process and the way to what else could
+        // be made, and the page offers to bring the process up to date. All of it keeps
+        // inside the window.
         say(&mut rt, "And then somebody archives it");
-        for key in ["view-map", "view-process", "build-plan", "build-process"] {
+        for key in ["view-map", "view-process", "make", "build-process"] {
             assert!(rt.find(key).is_some(), "{key}");
         }
         let stage = rect(&rt, "artifact");
@@ -10602,6 +10669,273 @@ mod tests {
             let [x, _, wide, _] = e.rect;
             let fits = x >= stage[0] - 0.5 && x + wide <= stage[0] + stage[2] + 0.5;
             assert!(fits, "{:?} {:?} {:?}", e.key, e.text, e.rect);
+        }
+    }
+    /// A retrospective from the six thoughts of the demo: a win, a pain nothing addresses, an
+    /// action nobody owns and a question about something else.
+    fn first_retro() -> Vec<tacit::expert::worker::Outcome> {
+        let ops = serde_json::json!([
+            {"op": "title", "title": "The last sprint"},
+            {"op": "add", "id": "pairing", "kind": "win", "label": "Pairing caught bugs early",
+                "cites": [1]},
+            {"op": "add", "id": "handoffs", "kind": "pain", "label": "Hand-offs lost a day each",
+                "cites": [2]},
+            {"op": "add", "id": "checklist", "kind": "action",
+                "label": "Write a hand-off checklist", "cites": [3]},
+            {"op": "ask", "id": "when", "about": ["pairing"],
+                "text": "How often will the team pair?", "cites": [1]},
+        ]);
+        vec![part(ops, 7)]
+    }
+    #[test]
+    fn the_page_of_what_could_be_made_offers_every_expert_and_builds_the_one_asked() {
+        let mut rt = runtime((1280.0, 860.0));
+        // Escape is the app's key here, as it is in the window.
+        rt.on_key = Some(on_key);
+        let experts = builder(&mut rt.state);
+        rt.invalidate();
+        click(&mut rt, "make");
+        rt.frame(1.5);
+        assert!(rt.find("catalogue").is_some() && rt.find("map").is_none());
+        // Every expert has a card that names what it makes and offers to make it.
+        for each in tacit::expert::ALL {
+            let card = format!("make-{}", each.artifact);
+            assert!(reads(&rt, &card, each.name), "{card}");
+            assert!(reads(&rt, &card, "Create"), "{card}");
+            assert!(
+                rt.find(&format!("open-{}", each.artifact)).is_none(),
+                "{card}"
+            );
+        }
+        // The page cuts its second row off, and still every expert can be asked from here.
+        let page = rect(&rt, "catalogue-page");
+        for each in tacit::expert::ALL {
+            let ask = rect(&rt, &format!("build-{}", each.artifact));
+            assert!(
+                ask[1] + ask[3] <= page[1] + page[3],
+                "{} {ask:?} {page:?}",
+                each.artifact
+            );
+        }
+        // Escape puts the page away, and the map is where it was.
+        press(&mut rt, Key::Escape);
+        assert!(rt.find("catalogue").is_none() && rt.find("map").is_some());
+
+        // What is asked for is built by its own expert and read in the page's place.
+        let before = rt.state.projection.session.clone();
+        let asked = answered(&mut rt, "build-retro", &experts, first_retro());
+        assert_eq!(asked.expert.id, "facilitator");
+        assert!(asked.session == before && asked.current.is_none());
+        assert!(rt.find("catalogue").is_none() && rt.find("board").is_some());
+        assert!(rt.find("view-retro").is_some() && rt.find("view-plan").is_none());
+        assert!(reads(&rt, "cell-0", "Pairing caught bugs early"));
+        assert!(reads(&rt, "cell-1", "Hand-offs lost a day each"));
+        assert!(reads(&rt, "cell-3", "Write a hand-off checklist"));
+        assert_eq!(
+            within(&rt, "cell-2")
+                .iter()
+                .filter(|e| e.key.is_some())
+                .count(),
+            0
+        );
+
+        // Back on the page, what is made is opened from its card; the rest are still offered.
+        click(&mut rt, "make");
+        rt.frame(1.5);
+        assert!(rt.find("open-retro").is_some() && rt.find("build-retro").is_none());
+        assert!(rt.find("build-plan").is_some());
+        click(&mut rt, "open-retro");
+        assert!(rt.find("board").is_some() && rt.find("catalogue").is_none());
+        // Something more is said: the card offers to bring what is made up to date.
+        click(&mut rt, "view-map");
+        say(&mut rt, "Reviews waited two days for a reader");
+        click(&mut rt, "make");
+        rt.frame(1.5);
+        assert!(reads(&rt, "make-retro", "Update") && rt.find("build-retro").is_some());
+    }
+    #[test]
+    fn an_expert_says_what_it_finds_wanting_and_mends_it_when_asked() {
+        let mut rt = runtime((1280.0, 860.0));
+        let experts = builder(&mut rt.state);
+        rt.invalidate();
+        let facilitator = answered(&mut rt, "build-retro", &experts, first_retro()).expert;
+        // A page this wide gives the review a column of its own, open beside the board.
+        let (review, board) = (rect(&rt, "review"), rect(&rt, "board"));
+        assert!(review[0] >= board[0] + board[2], "{review:?} {board:?}");
+        assert!(reads(&rt, "review", "THE FACILITATOR’S REVIEW"));
+        assert!(reads(&rt, "review", "1 open question · 2 things to mend"));
+        assert!(reads(&rt, "question-when", "How often will the team pair?"));
+        // What the method finds is said of the things by name: an id means nothing here.
+        assert!(reads(
+            &rt,
+            "finding-unaddressed",
+            "Nothing addresses these pains"
+        ));
+        assert!(reads(
+            &rt,
+            "finding-unaddressed",
+            "Hand-offs lost a day each"
+        ));
+        assert!(reads(&rt, "finding-no_owner", "Write a hand-off checklist"));
+        assert!(!reads(&rt, "review", "handoffs") && !reads(&rt, "review", "checklist:"));
+
+        // Asked to mend, the expert is sent what it built and nothing new to read.
+        click(&mut rt, "mend");
+        let asked = experts
+            .0
+            .try_recv()
+            .expect("the facilitator was asked to mend");
+        assert_eq!(asked.expert.id, "facilitator");
+        assert_eq!(
+            asked.current.as_deref(),
+            rt.state.artifact(facilitator).map(|a| &**a)
+        );
+        assert!(asked.instruction.is_none());
+        // While it works there is nothing to press twice.
+        rt.frame(1.0);
+        assert!(rt.find("mend").is_none() && rt.find("answer-when").is_none());
+        let mended = serde_json::json!([
+            {"op": "link", "from": "checklist", "to": "handoffs", "kind": "addresses"},
+        ]);
+        land(&mut rt, &experts, &asked, guided(&asked, mended, ""));
+        assert!(rt.find("finding-unaddressed").is_none() && rt.find("finding-no_owner").is_some());
+        assert!(reads(&rt, "review", "1 open question · 1 thing to mend"));
+
+        // The review is put away and brought back, and is remembered either way.
+        click(&mut rt, "review-fold");
+        assert!(rt.find("question-when").is_none() && rt.find("mend").is_none());
+        assert!(reads(&rt, "review", "1 open question · 1 thing to mend"));
+        click(&mut rt, "view-map");
+        click(&mut rt, "view-retro");
+        assert!(rt.find("question-when").is_none());
+        click(&mut rt, "review-fold");
+        assert!(rt.find("question-when").is_some() && rt.find("mend").is_some());
+    }
+    #[test]
+    fn a_question_is_answered_where_it_is_asked_and_what_is_kept_is_listed() {
+        let mut rt = runtime((1280.0, 860.0));
+        let experts = builder(&mut rt.state);
+        rt.invalidate();
+        let facilitator = answered(&mut rt, "build-retro", &experts, first_retro()).expert;
+        assert!(!rt.state.direction_mode && rt.find("kept-0").is_none());
+        // Answering turns the composer to the retrospective, with the question written in.
+        click(&mut rt, "answer-when");
+        let opening = "Answer to “How often will the team pair?”: ";
+        assert!(rt.state.direction_mode && rt.state.direction_draft.focused);
+        assert_eq!(rt.state.direction_draft.text, opening);
+        // What is typed after it goes to the expert whole, as an instruction about its work.
+        press(&mut rt, Key::Text("twice a week, from now on".into()));
+        press(&mut rt, Key::Enter);
+        let asked = experts
+            .0
+            .try_recv()
+            .expect("the facilitator was told the answer");
+        let told = format!("{opening}twice a week, from now on");
+        assert_eq!(asked.expert.id, "facilitator");
+        assert_eq!(asked.instruction.as_deref(), Some(&*told));
+        let settled = serde_json::json!([
+            {"op": "settle", "id": "when"},
+            {"op": "add", "id": "pair", "kind": "action", "label": "Pair twice a week",
+                "attrs": {"owner": "The team"}, "cites": [1]},
+        ]);
+        let answer = tacit::expert::Part {
+            remember: true,
+            ..guided(&asked, settled, "")
+        };
+        land(&mut rt, &experts, &asked, answer);
+        // The question is settled, and what was said to hold from now on is kept in sight.
+        assert!(rt.find("question-when").is_none() && rt.find("node-pair").is_some());
+        assert!(reads(&rt, "review", "KEPT AS YOU ASKED") && reads(&rt, "kept-0", &told));
+        assert!(reads(&rt, "review", "2 things to mend"));
+        assert_eq!(rt.state.artifact(facilitator).unwrap().directions, [told]);
+
+        // Nothing can be answered where nothing can be built: the review still reads.
+        rt.state.builder = None;
+        rt.invalidate();
+        rt.frame(3.0);
+        assert!(rt.find("review").is_some() && rt.find("mend").is_none());
+        assert!(rt.find("finding-no_owner").is_some());
+    }
+    /// A scene at this size, as `--scene` shows it, with an expert to ask.
+    fn staged(scene: State, size: (f32, f32)) -> Runtime<State> {
+        let env = Env {
+            system_dark: false,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(scene.staffed(), view, size, env);
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        rt
+    }
+    #[test]
+    fn every_view_of_every_artifact_keeps_inside_its_page_at_any_width() {
+        type Scene = (&'static str, fn() -> State);
+        let scenes: [Scene; 10] = [
+            ("planner", State::plan_demo),
+            ("process-designer", State::process_demo),
+            ("minute-taker", State::minutes_demo),
+            ("decision-analyst", State::decision_demo),
+            ("strategist", State::swot_demo),
+            ("venture-analyst", State::canvas_demo),
+            ("facilitator", State::retro_demo),
+            ("investigator", State::causes_demo),
+            ("architect", State::architecture_demo),
+            ("writer", State::brief_demo),
+        ];
+        // Every expert there is has a scene here: a new one is shown, or this says so.
+        let shown: Vec<&str> = scenes.iter().map(|(id, _)| *id).collect();
+        let all: Vec<&str> = tacit::expert::ALL.iter().map(|each| each.id).collect();
+        assert_eq!(shown, all);
+        for (id, scene) in scenes {
+            let expert = tacit::expert::find(id).unwrap();
+            for window in [(820.0, 640.0), (1280.0, 900.0)] {
+                let mut rt = staged(scene(), window);
+                assert_eq!(rt.state.reading_artifact().map(|open| open.id), Some(id));
+                // The review is read too, wherever this width puts it.
+                rt.state.fold_review(true);
+                rt.invalidate();
+                rt.frame(2.0);
+                for (index, view) in expert.views.iter().enumerate() {
+                    click(&mut rt, &format!("output-{index}"));
+                    let name = format!("{} of the {} at {}", view.name, expert.artifact, window.0);
+                    let page = page(&rt, window.0);
+                    let inside = within(&rt, "artifact-page");
+                    assert!(inside.len() > 20, "{name} shows {}", inside.len());
+                    assert!(rt.find("review").is_some(), "{name}");
+                    for e in &inside {
+                        let [x, _, wide, _] = e.rect;
+                        let fits = x >= page[0] - 0.5 && x + wide <= page[0] + page[2] + 0.5;
+                        assert!(fits, "{name}: {:?} {:?} {:?}", e.key, e.text, e.rect);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn the_page_of_what_could_be_made_keeps_inside_the_smallest_window() {
+        let mut rt = staged(State::plan_demo(), (820.0, 640.0));
+        rt.state.open_catalogue();
+        rt.invalidate();
+        rt.frame(2.0);
+        rt.frame(3.5);
+        let page = rect(&rt, "catalogue-page");
+        assert!(page[0] >= 0.0 && page[0] + page[2] <= 820.0, "{page:?}");
+        let inside = within(&rt, "catalogue-page");
+        assert!(inside.len() > 40, "{}", inside.len());
+        for e in &inside {
+            let [x, _, wide, _] = e.rect;
+            let fits = x >= page[0] - 0.5 && x + wide <= page[0] + page[2] + 0.5;
+            assert!(fits, "{:?} {:?} {:?}", e.key, e.text, e.rect);
+        }
+        // The plan is made in this scene: its card opens it, and every other card offers.
+        assert!(rt.find("open-plan").is_some() && rt.find("build-plan").is_none());
+        for each in tacit::expert::ALL.iter().skip(1) {
+            assert!(
+                rt.find(&format!("make-{}", each.artifact)).is_some(),
+                "{}",
+                each.id
+            );
         }
     }
 }

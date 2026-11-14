@@ -16,14 +16,22 @@ use crate::artifact::{self, Artifact, Link, Node, Op};
 use crate::model::Session;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod architect;
 pub mod brief;
+pub mod canvas;
+pub mod cause;
 pub mod day;
+pub mod decision;
+pub mod minutes;
 pub mod planner;
 pub mod process;
 pub mod prompt;
+pub mod retro;
+pub mod swot;
 pub mod turn;
 pub mod wire;
 pub mod worker;
+pub mod writer;
 
 pub use day::Calendar;
 pub use turn::{Job, Part, Progress, build};
@@ -36,6 +44,8 @@ pub struct Expert {
     pub artifact: &'static str,
     /// What the app calls that: `Plan`.
     pub name: &'static str,
+    /// What it is for, in a line for whoever chooses what to make.
+    pub says: &'static str,
     /// The version of this definition, journaled with every build for the record.
     pub method: u32,
     pub kinds: &'static [Kind],
@@ -123,6 +133,34 @@ pub enum Family {
         boxes: &'static [&'static str],
         arrows: &'static str,
     },
+    /// Nodes as cards in the named cells of a grid: a cell holds the nodes of its kinds.
+    Board { cells: &'static [Cell] },
+    /// A lane for each node of the kinds in `lanes`, and in it what sits under that node of
+    /// the kinds in `cards`, as cards.
+    Lanes {
+        lanes: &'static [&'static str],
+        cards: &'static [&'static str],
+    },
+    /// A fishbone: the node of the kind `head` is what is explained, each node of the kind
+    /// `bones` is a bone off the spine, and what sits under one of the kind `causes` lies
+    /// along it.
+    Fishbone {
+        head: &'static str,
+        bones: &'static str,
+        causes: &'static str,
+    },
+    /// The tree as a document: a node is a heading, with its text under it.
+    Document,
+}
+/// One cell of a board: what it is called, the kinds it holds, and where it lies on the grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub title: &'static str,
+    pub kinds: &'static [&'static str],
+    /// Its column and row, counted from 0.
+    pub at: (u8, u8),
+    /// How many columns and rows it takes.
+    pub size: (u8, u8),
 }
 
 /// Something the method finds wanting, said to the expert in its brief.
@@ -155,13 +193,45 @@ fn finding(
         advice,
     })
 }
+/// The nodes of one kind, for a check.
+fn of<'a>(artifact: &'a Artifact, kind: &'static str) -> impl Iterator<Item = &'a Node> + 'a {
+    artifact.nodes.iter().filter(move |node| node.kind == kind)
+}
+/// Whether a question asks about this node. That is read from what the question is about,
+/// never from its words: the talk may be in any language.
+fn asked(artifact: &Artifact, node: &Node) -> bool {
+    let questions = &artifact.questions;
+    questions
+        .iter()
+        .any(|question| question.about.contains(&node.id))
+}
+/// A finding about the whole artifact, where a check finds something missing from it.
+fn lacking(strain: &'static str, lacks: bool, says: &str, advice: &'static str) -> Option<Finding> {
+    lacks.then(|| Finding {
+        strain,
+        nodes: vec![],
+        fact: format!("{says}."),
+        advice,
+    })
+}
 /// The nodes a check names, as a finding names them.
 fn ids<'a>(nodes: impl Iterator<Item = &'a Node>) -> Vec<String> {
     nodes.map(|node| node.id.clone()).collect()
 }
 
 /// Every expert there is.
-pub static ALL: &[&Expert] = &[&planner::PLANNER, &process::DESIGNER];
+pub static ALL: &[&Expert] = &[
+    &planner::PLANNER,
+    &process::DESIGNER,
+    &minutes::MINUTES,
+    &decision::DECISION,
+    &swot::SWOT,
+    &canvas::CANVAS,
+    &retro::RETRO,
+    &cause::CAUSE,
+    &architect::ARCHITECT,
+    &writer::WRITER,
+];
 pub fn find(id: &str) -> Option<&'static Expert> {
     ALL.iter().copied().find(|expert| expert.id == id)
 }
@@ -255,6 +325,14 @@ impl Expert {
     pub fn who(&self) -> String {
         format!("The {}", self.id.replace('-', " "))
     }
+    /// What it builds, as a sentence names it: "plan", "lean canvas", and "SWOT", which is
+    /// spelled in capitals wherever it stands.
+    pub fn noun(&self) -> String {
+        match self.name.chars().any(char::is_lowercase) {
+            true => self.name.to_lowercase(),
+            false => self.name.to_owned(),
+        }
+    }
     pub fn kind(&self, name: &str) -> Option<&Kind> {
         self.kinds.iter().find(|kind| kind.name == name)
     }
@@ -291,7 +369,7 @@ impl Expert {
         let Some(kind) = self.links.iter().find(|kind| kind.name == link.kind) else {
             let links = all(self.links.iter().map(|kind| kind.name));
             return Err(match self.links {
-                [] => format!("{} has no links", one(&self.name.to_lowercase())),
+                [] => format!("{} has no links", one(&self.noun())),
                 _ => format!("There is no link {}; the links are {links}", link.kind),
             });
         };
@@ -404,6 +482,47 @@ impl Expert {
                         return Err(format!("The link {arrows} joins no two boxes"));
                     }
                 }
+                Family::Board { cells } => {
+                    for cell in *cells {
+                        cell.kinds.iter().copied().try_for_each(kind)?;
+                    }
+                    // A board is drawn by cutting it into rows and columns.
+                    if crate::output::tiles(cells).is_none() {
+                        return Err(format!(
+                            "The cells of {} cannot be cut into rows and columns",
+                            view.name
+                        ));
+                    }
+                }
+                Family::Lanes { lanes, cards } => {
+                    lanes.iter().copied().try_for_each(kind)?;
+                    cards.iter().copied().try_for_each(kind)?;
+                    // A card lies in the lane it sits under.
+                    let sits = |card: &&str| {
+                        let under = self.kind(card).map_or(&[][..], |kind| kind.under);
+                        under.iter().any(|lane| lanes.contains(lane))
+                    };
+                    if !cards.iter().any(sits) {
+                        return Err(format!("No card of {} sits under a lane", view.name));
+                    }
+                }
+                Family::Fishbone {
+                    head,
+                    bones,
+                    causes,
+                } => {
+                    [*head, *bones, *causes].into_iter().try_for_each(kind)?;
+                    let under = |name: &str| self.kind(name).map_or(&[][..], |kind| kind.under);
+                    if !under(bones).contains(head) || !under(causes).contains(bones) {
+                        return Err(format!(
+                            "In {}, {} sits under {head} and {} under {bones}",
+                            view.name,
+                            a(bones),
+                            a(causes)
+                        ));
+                    }
+                }
+                Family::Document => {}
             }
         }
         Ok(())

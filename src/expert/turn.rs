@@ -147,7 +147,7 @@ fn critique(
     found: &[Finding],
     last: &str,
 ) -> String {
-    let work = expert.name.to_lowercase();
+    let work = expert.noun();
     let mut out = format!("Checked against the {work}: {applied} edit(s) applied.\n");
     if !rejected.is_empty() {
         out.push_str("Refused:\n");
@@ -191,7 +191,7 @@ fn knowledge(
     about.extend(new.iter().map(|(_, words)| (2.0, *words)));
     about.extend(artifact.nodes.iter().map(|node| (1.0, node.label.as_str())));
     about.extend(recent.iter().map(|(_, words)| (1.0, *words)));
-    crate::agent::brief::levels(library, &about, &job.expert.name.to_lowercase())
+    crate::agent::brief::levels(library, &about, &job.expert.noun())
 }
 /// What a turn is doing when it opens notes, for the user to read.
 fn consulting(library: &Library, opened: &[String]) -> Option<String> {
@@ -345,7 +345,7 @@ fn direct(
     report: &mut dyn FnMut(Progress) -> Result<(), String>,
 ) -> Result<Artifact, String> {
     let expert = job.expert;
-    let work = expert.name.to_lowercase();
+    let work = expert.noun();
     let Some(current) = job.current else {
         return Err(format!("There is no {work} to change yet"));
     };
@@ -424,7 +424,7 @@ pub fn build(
     let (total, mut read) = (parts.len(), 0);
     for (index, part) in parts.into_iter().enumerate() {
         report(Progress::Doing(match (part.is_empty(), total) {
-            (true, _) => format!("Checking the {}", expert.name.to_lowercase()),
+            (true, _) => format!("Checking the {}", expert.noun()),
             (false, 1) => "Reading what was said".into(),
             (false, _) => format!("Reading part {} of {total}", index + 1),
         }))?;

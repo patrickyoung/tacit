@@ -12,7 +12,8 @@
 //! and taken back like a build, and what it sets is marked as decided: an update leaves it be.
 //!
 //! One artifact is read several ways: as its outline, as a table, on a timeline, as a graph of
-//! boxes and arrows. Each is drawn from what [`tacit::output`] lays out, by code that knows a
+//! boxes and arrows, as cards on a board, in lanes or along a fishbone, as a document. Each is
+//! drawn from what [`tacit::output`] lays out, by code that knows a
 //! family of layout and no expert, and asks no model. The view that is showing can be saved
 //! as a file.
 use super::*;
@@ -28,6 +29,13 @@ use tacit::knowledge::Library;
 use tacit::output::{self, Format, Place, titled, words};
 use tacit::timeline::{Event, Projection};
 
+mod board;
+mod catalogue;
+mod review;
+mod scenes;
+
+pub(super) use catalogue::view as catalogue;
+
 /// How many builds of one artifact can be taken back.
 const UNDO: usize = 100;
 /// How far each level of the outline steps in.
@@ -37,11 +45,18 @@ pub(super) const INSET: f32 = 12.0;
 /// How far down the stage the tabs reach.
 pub(super) const TABS: f32 = INSET + 40.0;
 /// One ink for each kind of node, in the order its expert lists the kinds.
-const INKS: [Color; 5] = [GREEN, BLUE, MUTED, GOLD, RED];
+const INKS: [Color; 7] = [GREEN, BLUE, MUTED, GOLD, RED, VIOLET, TEAL];
 /// The widest a timeline is drawn. A table keeps to the measure that text is read at.
 const CHART: f32 = 980.0;
 /// The room between the cells of a row.
 const GUTTER: f32 = 12.0;
+/// How wide the review is where it stands beside what is read.
+const ASIDE: f32 = 340.0;
+/// Whether the page, as it was last laid out, has a column to spare for the review.
+fn roomy() -> bool {
+    let wide = rune::memo::layout_size("artifact-page").map(|size| size[0] - 8.0);
+    wide.is_some_and(|wide| wide >= MEASURE + ASIDE + 2.0 * GUTTER)
+}
 /// How tall a row of a timeline is.
 const LANE: f32 = 40.0;
 /// How thick a bar is, and how wide and tall a marker.
@@ -100,6 +115,11 @@ pub(super) struct Desk {
     /// Which of its expert's views each artifact is read in. This is the app's to remember
     /// and no part of the artifact: nothing is journaled when it changes.
     views: BTreeMap<&'static str, usize>,
+    /// The page of what could be made is on the stage, in place of the map.
+    making: bool,
+    /// Whether each artifact's review is open, where the user chose. Where they did not, it
+    /// is open on a page with room for it beside what is read.
+    reviews: BTreeMap<&'static str, bool>,
     next: u64,
 }
 impl Desk {
@@ -130,7 +150,7 @@ impl Desk {
 /// What came of an instruction, in a line: the expert's own account of it, or else what kind
 /// of change it was.
 fn told(expert: &Expert, part: &expert::Part) -> String {
-    let name = expert.name.to_lowercase();
+    let name = expert.noun();
     match (part.note.trim(), part.ops.is_empty(), part.remember) {
         ("", false, _) => format!("Guidance applied to the {name}"),
         ("", true, true) => format!("Noted for how the {name} is kept from now on"),
@@ -160,11 +180,13 @@ impl State {
         self.sessions_open = false;
         self.room.open = false;
         self.story = false;
+        self.desk.making = false;
         self.desk.open = Some(expert);
     }
     pub(super) fn close_artifact(&mut self) {
         self.desk.open = None;
         self.desk.picked = None;
+        self.desk.making = false;
     }
     /// Shows the words a node rests on, or puts them away again.
     pub(super) fn pick(&mut self, id: &str) {
@@ -228,13 +250,13 @@ impl State {
     }
     /// What the composer's guidance is for, in a word: the artifact being read, or the map.
     pub(super) fn directs(&self) -> String {
-        let name = |expert: &Expert| expert.name.to_lowercase();
+        let name = |expert: &Expert| expert.noun();
         self.reading_artifact()
             .map_or_else(|| "map".to_owned(), name)
     }
     /// What the composer says under its field while it directs an artifact.
     pub(super) fn guidance(&self, expert: &Expert) -> String {
-        let name = expert.name.to_lowercase();
+        let name = expert.noun();
         if !self.can_build() {
             let lacks = "guidance needs OpenRouter. You can still capture ideas in Brainstorm.";
             return format!("{} {lacks}", expert.name);
@@ -244,7 +266,7 @@ impl State {
         }
         // One build runs at a time, whichever expert's: what is typed meanwhile is not sent.
         if let Some(busy) = self.desk.busy() {
-            let built = busy.name.to_lowercase();
+            let built = busy.noun();
             return format!("The {built} is being built. Say what to change when it is done.");
         }
         match self.artifact(expert) {
@@ -262,7 +284,7 @@ impl State {
         let begun = self.desk.spoken.take().filter(|(id, _)| id == recording);
         match begun {
             Some((_, then)) if over(then) != over(now) => {
-                let name = |expert: &Expert| expert.name.to_lowercase();
+                let name = |expert: &Expert| expert.noun();
                 let work = then.map_or_else(|| "map".to_owned(), name);
                 let kept = format!("That was said over the {work}; your instruction is kept here");
                 match now {
@@ -280,12 +302,12 @@ impl State {
         if self.read_only || self.replay.is_some() {
             return;
         }
-        let name = expert.name.to_lowercase();
+        let name = expert.noun();
         let kept = "your instruction is kept here";
         self.desk.told = if self.builder.is_none() {
             format!("Changing the {name} needs OpenRouter; {kept}")
         } else if let Some(busy) = self.desk.busy() {
-            let built = busy.name.to_lowercase();
+            let built = busy.noun();
             format!("The {built} is still being built; {kept}")
         } else if self.artifact(expert).is_none() {
             format!("There is no {name} to change yet; {kept}")
@@ -382,7 +404,7 @@ impl State {
                         }
                     }
                     Err(error) => {
-                        let name = expert.name.to_lowercase();
+                        let name = expert.noun();
                         let failure = format!("The {name} refused a change · {error}");
                         self.end_build(Some(failure), String::new());
                     }
@@ -408,7 +430,7 @@ impl State {
             // What the composer said while this was being built no longer holds.
             self.desk.told.clear();
         } else if failure.is_some() && building.parts == 0 {
-            let name = expert.name.to_lowercase();
+            let name = expert.noun();
             self.desk.told = format!("The {name} was not changed; your instruction is kept here");
         } else if !read.is_some_and(|open| open.id == expert.id) {
             // Nor does it once an instruction was carried out behind another page.
@@ -479,7 +501,7 @@ impl State {
             Format::Csv => format!("{title} - {}.csv", view.name),
         };
         let options = rune::FileDialogOptions {
-            title: format!("Save the {}", expert.name.to_lowercase()),
+            title: format!("Save the {}", expert.noun()),
             file_name: Some(file_name),
             ..Default::default()
         }
@@ -494,7 +516,7 @@ impl State {
     /// save dialog has already asked before taking the place of a file that was there.
     fn export_artifact_to(&mut self, expert: &'static Expert, index: usize, mut path: PathBuf) {
         let (Some(artifact), Some(view)) = (self.artifact(expert), expert.views.get(index)) else {
-            self.status = format!("There is no {} to save", expert.name.to_lowercase());
+            self.status = format!("There is no {} to save", expert.noun());
             return;
         };
         let format = Format::of(&view.family);
@@ -788,7 +810,7 @@ fn asking(s: &State, expert: &'static Expert) -> Option<bool> {
 
 /// The ask as a tool. Nothing is sent to a model until it is pressed.
 fn ask(s: &State, expert: &'static Expert) -> Option<El> {
-    let (name, who) = (expert.name.to_lowercase(), expert.who());
+    let (name, who) = (expert.noun(), expert.who());
     let (title, help) = match asking(s, expert)? {
         false => (
             format!("Create {name}"),
@@ -816,18 +838,27 @@ fn tabbed(s: &State, expert: &'static Expert) -> bool {
 /// Whether there is anything beside the map to read or to ask for, and so whether the tabs
 /// stand on the stage.
 pub(super) fn offered(s: &State) -> bool {
-    let any = |expert: &&'static Expert| tabbed(s, expert) || asking(s, expert).is_some();
-    s.replay.is_none() && expert::ALL.iter().any(any)
+    let any = |expert: &&'static Expert| tabbed(s, expert);
+    s.replay.is_none() && (expert::ALL.iter().any(any) || makes(s))
+}
+
+/// Whether there is anything an expert could make: something was said. The page of what
+/// could be made is offered even where nothing can be built, and says why not.
+fn makes(s: &State) -> bool {
+    let session = &s.projection.session;
+    let said = !session.thoughts.is_empty() || !session.parked.is_empty();
+    s.replay.is_none() && (s.making() || said)
 }
 
 /// Which reading of the conversation the stage shows: the map, or what an expert built from
-/// it. What an expert could build is asked for here too. It rests on the stage and not in the
-/// header, which has no room to give, so each further expert is one more tab.
+/// it. It rests on the stage and not in the header, which has no room to give, so each thing
+/// built is one more tab, and the last opens the page of what could be made.
 pub(super) fn switcher(s: &State) -> Option<El> {
     if !offered(s) {
         return None;
     }
-    let open = s.reading_artifact();
+    let (open, making) = (s.reading_artifact(), s.making());
+    let mapped = open.is_none() && !making;
     let mut tabs = row()
         .key("artifacts")
         .role("tablist")
@@ -842,14 +873,12 @@ pub(super) fn switcher(s: &State) -> Option<El> {
         .shadow(1.0, 2.0, INK.alpha(0.05))
         .shadow(6.0, 18.0, INK.alpha(0.07))
         .child(
-            kit::segment("Map", "view-map", open.is_none(), State::close_artifact)
+            kit::segment("Map", "view-map", mapped, State::close_artifact)
                 .role("tab")
-                .focus_selected(open.is_none()),
+                .focus_selected(mapped),
         );
-    let mut asks = Vec::new();
     for &expert in expert::ALL {
         if !tabbed(s, expert) {
-            asks.extend(ask(s, expert));
             continue;
         }
         let active = open.is_some_and(|open| open.id == expert.id);
@@ -859,7 +888,7 @@ pub(super) fn switcher(s: &State) -> Option<El> {
             .focus_selected(active);
         if s.desk.works(expert) {
             // The build goes on while the map is read. This says so, and is the way to watch it.
-            let about = expert.name.to_lowercase();
+            let about = expert.noun();
             tab = tab
                 .gap(7.0)
                 .child(kit::pulse(GOLD).key("artifact-progress"))
@@ -867,7 +896,14 @@ pub(super) fn switcher(s: &State) -> Option<El> {
         }
         tabs = tabs.child(tab);
     }
-    Some(tabs.children(asks))
+    if makes(s) {
+        let make = kit::segment("Make…", "make", making, State::open_catalogue)
+            .role("tab")
+            .focus_selected(making)
+            .help("Everything this conversation could become: plans, boards, diagrams, documents");
+        tabs = tabs.child(make);
+    }
+    Some(tabs)
 }
 
 /// What the page is drawn from.
@@ -903,6 +939,14 @@ fn lists(family: &Family, kind: &str) -> bool {
         Family::Outline => true,
         Family::Table { rows, .. } | Family::Timeline { rows, .. } => rows.contains(&kind),
         Family::Graph { boxes, .. } => boxes.contains(&kind),
+        Family::Board { cells } => cells.iter().any(|cell| cell.kinds.contains(&kind)),
+        Family::Lanes { lanes, cards } => lanes.contains(&kind) || cards.contains(&kind),
+        Family::Fishbone {
+            head,
+            bones,
+            causes,
+        } => [*head, *bones, *causes].contains(&kind),
+        Family::Document => true,
     }
 }
 /// Writes a file whole or not at all: beside where it goes first, then moved into place,
@@ -949,7 +993,7 @@ fn status(s: &State, expert: &Expert, mut page: El) -> El {
             Some(building) if !building.doing.is_empty() => building.doing.clone(),
             // Until the expert says what it is doing, it is doing what it was asked.
             Some(Building { asked: Some(_), .. }) => {
-                format!("Changing the {} as you asked", expert.name.to_lowercase())
+                format!("Changing the {} as you asked", expert.noun())
             }
             Some(_) => "Reading what was said".to_owned(),
             None => "Hearing the last of what was said".to_owned(),
@@ -1102,13 +1146,45 @@ fn entry(key: String, node: &Node, shell: El) -> El {
         .on_press(move |s: &mut State| s.pick(&id))
 }
 
+/// What a node holds, each as a reader meets it: "owner Dana", "due 4 Dec 2026".
+fn facts(page: &Page, node: &Node) -> Vec<String> {
+    let kind = page.expert.kind(&node.kind);
+    let listed = kind.map_or(&[][..], |kind| kind.attrs);
+    let mut facts = vec![];
+    for attr in listed {
+        if let Some(written) = node.attrs.get(attr.name) {
+            let value = value(Some(attr.reads), written);
+            facts.push(format!("{} {value}", words(attr.name)));
+        }
+    }
+    // A journal may hold what this method never named. It is shown as it is written.
+    for (name, value) in &node.attrs {
+        if !listed.iter().any(|attr| attr.name == name) {
+            facts.push(format!("{} {value}", words(name)));
+        }
+    }
+    facts
+}
+/// What a node is linked to, a line to a link.
+fn linked(artifact: &Artifact, node: &Node) -> Vec<String> {
+    let line = |link: &Link| {
+        let to = artifact.node(&link.to).map_or(&link.to, |to| &to.label);
+        let line = format!("{} {to}", words(&link.kind));
+        match link.label.is_empty() {
+            true => line,
+            false => format!("{line} · {}", link.label),
+        }
+    };
+    let from = artifact.links.iter().filter(|link| link.from == node.id);
+    from.map(line).collect()
+}
+
 /// One node of the outline: its kind, what it says and what is known about it. `why` is what
 /// a view has to say of it, such as why it has no place on a timeline.
 fn node(page: &Page, depth: usize, node: &Node, why: Option<&str>) -> El {
     let Page {
         expert, artifact, ..
     } = page;
-    let kind = expert.kind(&node.kind);
     let ink = hue(expert, &node.kind);
     let name = row()
         .gap(8.0)
@@ -1129,20 +1205,7 @@ fn node(page: &Page, depth: usize, node: &Node, why: Option<&str>) -> El {
         .px(12.0)
         .py(7.0);
     let mut entry = entry(format!("node-{}", node.id), node, shell).child(name);
-    let listed = kind.map_or(&[][..], |kind| kind.attrs);
-    let mut facts = vec![];
-    for attr in listed {
-        if let Some(written) = node.attrs.get(attr.name) {
-            let value = value(Some(attr.reads), written);
-            facts.push(format!("{} {value}", words(attr.name)));
-        }
-    }
-    // A journal may hold what this method never named. It is shown as it is written.
-    for (name, value) in &node.attrs {
-        if !listed.iter().any(|attr| attr.name == name) {
-            facts.push(format!("{} {value}", words(name)));
-        }
-    }
+    let facts = facts(page, node);
     if !facts.is_empty() {
         entry = entry.child(label(facts.join(" · "), 12.5, INK).wrap_anywhere());
     }
@@ -1152,12 +1215,7 @@ fn node(page: &Page, depth: usize, node: &Node, why: Option<&str>) -> El {
     if !node.body.is_empty() {
         entry = entry.child(label(&node.body, 12.5, MUTED).wrap_anywhere());
     }
-    for link in artifact.links.iter().filter(|link| link.from == node.id) {
-        let to = artifact.node(&link.to).map_or(&link.to, |to| &to.label);
-        let mut line = format!("{} {to}", words(&link.kind));
-        if !link.label.is_empty() {
-            line = format!("{line} · {}", link.label);
-        }
+    for line in linked(artifact, node) {
         entry = entry.child(label(line, 12.0, BLUE).wrap_anywhere());
     }
     if page.picked == Some(node.id.as_str()) {
@@ -1167,8 +1225,13 @@ fn node(page: &Page, depth: usize, node: &Node, why: Option<&str>) -> El {
 }
 
 /// One open question, what in the artifact it is about, and the note that calls for it.
-fn question(library: Option<&Library>, artifact: &Artifact, question: &Question) -> El {
-    let ask = row()
+fn question(
+    library: Option<&Library>,
+    artifact: &Artifact,
+    question: &Question,
+    answer: Option<El>,
+) -> El {
+    let mut ask = row()
         .gap(8.0)
         .child(kit::caption("?", 12.0, 600.0, GOLD))
         .child(
@@ -1179,6 +1242,9 @@ fn question(library: Option<&Library>, artifact: &Artifact, question: &Question)
                 .grow(1.0)
                 .min_w(0.0),
         );
+    if let Some(answer) = answer {
+        ask = ask.child(answer);
+    }
     let mut entry = col()
         .key(format!("question-{}", question.id))
         .max_w(MEASURE)
@@ -1616,6 +1682,8 @@ fn diagram(page: &Page, graph: &output::Graph) -> El {
 
     let mut lines = Shape::new();
     let mut answers = vec![];
+    // The run each answer is written on, with how wide it is and whether its arrow runs back.
+    let mut runs = vec![];
     let mut turns = 0;
     for arrow in &graph.arrows {
         let (from, to) = (&graph.boxes[arrow.from], &graph.boxes[arrow.to]);
@@ -1659,32 +1727,55 @@ fn diagram(page: &Page, graph: &output::Graph) -> El {
                 false => pitch / 2.0 - 4.0,
             };
             let w = (letters * 6.5 + 16.0).min(most).max(1.0);
-            let [x, y] = match arrow.back {
-                true => [a[0] + 6.0 + w / 2.0, a[1]],
-                false => [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
-            };
-            let answer = kit::caption(arrow.label, 10.5, 600.0, INK.alpha(0.75))
-                .truncate()
-                .help_when_truncated(arrow.label);
-            let answer = row()
-                .key(format!("flow-{}-{}", from.node.id, to.node.id))
-                .size(w, 16.0)
-                .px((w / 4.0).min(6.0))
-                .center()
-                .radius(8.0)
-                .fill(WHITE)
-                .border(1.0, LINE)
-                .child(answer);
-            answers.push(answer.absolute(x - w / 2.0, y - 8.0));
+            let key = format!("flow-{}-{}", from.node.id, to.node.id);
+            runs.push((a, b, w, arrow.back, key, arrow.label));
         }
         // Every arrow ends straight down into the head of its box.
         points.push([into, enters - 4.0]);
         let tip = vec![
             [into, enters],
-            [into - 3.5, enters - 6.0],
-            [into + 3.5, enters - 6.0],
+            [into - 4.5, enters - 7.5],
+            [into + 4.5, enters - 7.5],
         ];
-        lines = lines.stroke(points, 1.25, MUTED).fill(tip, MUTED);
+        lines = lines.stroke(points, 1.5, MUTED).fill(tip, MUTED);
+    }
+    // Each answer is written half way along its run, or as near to that as leaves it clear of
+    // the answers already written: arrows that cross in one street would write theirs on top
+    // of each other. The shortest runs are written first, having the least room to give way.
+    runs.sort_by(|one, other| {
+        let long = |(a, b, ..): &([f32; 2], [f32; 2], f32, bool, String, &str)| (b[0] - a[0]).abs();
+        long(one).total_cmp(&long(other))
+    });
+    let mut written: Vec<[f32; 3]> = vec![];
+    for (a, b, w, back, key, said) in runs {
+        let along = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        let clear = |[x, y]: &[f32; 2]| {
+            let apart = |[ox, oy, ow]: &[f32; 3]| {
+                (x - ox).abs() >= (w + ow) / 2.0 + 2.0 || (y - oy).abs() >= 17.0
+            };
+            written.iter().all(apart)
+        };
+        let [x, y] = match back {
+            true => [a[0] + 6.0 + w / 2.0, a[1]],
+            false => {
+                let tries = [0.5, 0.35, 0.65, 0.22, 0.78, 0.12, 0.88].map(along);
+                tries.iter().copied().find(clear).unwrap_or(tries[0])
+            }
+        };
+        written.push([x, y, w]);
+        let answer = kit::caption(said, 10.5, 600.0, INK.alpha(0.75))
+            .truncate()
+            .help_when_truncated(said);
+        let answer = row()
+            .key(key)
+            .size(w, 16.0)
+            .px((w / 4.0).min(6.0))
+            .center()
+            .radius(8.0)
+            .fill(WHITE)
+            .border(1.0, LINE)
+            .child(answer);
+        answers.push(answer.absolute(x - w / 2.0, y - 8.0));
     }
     let arrows = canvas(lines)
         .key("graph-arrows")
@@ -1738,7 +1829,7 @@ fn graph(page: &Page, graph: &output::Graph, mut sheet: El) -> El {
 /// The ways there are to read the artifact, and the way to take the one that is showing
 /// away as a file.
 fn outputs(expert: &Expert, shown: usize, view: &View) -> El {
-    let name = expert.name.to_lowercase();
+    let name = expert.noun();
     // The way to save stands with the views, wherever the page ends: what it saves is the
     // one of them that is showing.
     let mut bar = row().key("outputs").center_y().gap(10.0).mt(10.0).pl(8.0);
@@ -1775,9 +1866,39 @@ fn outputs(expert: &Expert, shown: usize, view: &View) -> El {
     bar.child(save)
 }
 
+/// That the conversation has moved on since an artifact was built, by how much, and the way
+/// to bring it up to date.
+fn behind(s: &State, expert: &'static Expert, artifact: &Artifact) -> El {
+    let name = expert.noun();
+    let unread = expert::said(&s.projection.session);
+    let says = match unread.range(artifact.seen..).count() {
+        0 => format!("Some of this {name} rests on words that were since removed."),
+        1 => format!("1 thing was said since this {name} was built."),
+        n => format!("{n} things were said since this {name} was built."),
+    };
+    let mut notice = row()
+        .key("artifact-behind")
+        .center_y()
+        .gap(8.0)
+        .ml(8.0)
+        .mt(8.0)
+        .pl(14.0)
+        .pr(4.0)
+        .min_h(40.0)
+        .max_w(MEASURE)
+        .radius(20.0)
+        .fill(kit::tint(GOLD, 0.13))
+        .child(kit::dot(GOLD))
+        .child(label(says, 12.5, INK).grow(1.0).min_w(0.0).wrap_anywhere());
+    if let Some(update) = ask(s, expert) {
+        notice = notice.child(update);
+    }
+    notice
+}
+
 /// Everything there is to read of one expert's artifact.
-fn sheet(s: &State, expert: &Expert) -> El {
-    let name = expert.name.to_lowercase();
+fn sheet(s: &State, expert: &'static Expert) -> El {
+    let name = expert.noun();
     let mut sheet = col()
         .gap(2.0)
         .child(kit::eyebrow(expert.name.to_uppercase(), GREEN).pl(12.0));
@@ -1810,31 +1931,33 @@ fn sheet(s: &State, expert: &Expert) -> El {
             .mt(2.0),
     );
     if !working && expert::stale(artifact, &s.projection.session) {
-        let behind = format!("The conversation has moved on since this {name} was built.");
-        sheet = sheet.child(
-            reading(behind, 12.5, GOLD)
-                .key("artifact-behind")
-                .pl(12.0)
-                .mt(4.0),
-        );
+        sheet = sheet.child(behind(s, expert, artifact));
     }
     sheet = status(s, expert, sheet);
-    // What nobody said is read before what was built on it.
-    let questions = |mut sheet: El| {
-        if !artifact.questions.is_empty() {
-            sheet = sheet.child(heading("OPEN QUESTIONS"));
-            for asked in &artifact.questions {
-                sheet = sheet.child(question(s.library.as_deref(), artifact, asked));
-            }
-        }
-        sheet
-    };
-    if artifact.nodes.is_empty() {
-        return questions(sheet);
-    }
-    let widest = expert.kinds.iter().map(|kind| kind.name.chars().count());
     // The page as it was last laid out. Before it has been, a column to read in.
     let width = rune::memo::layout_size("artifact-page").map_or(MEASURE, |size| size[0] - 8.0);
+    let (review, listed) = review::review(s, expert, artifact);
+    let mut review = Some(review);
+    if artifact.nodes.is_empty() {
+        return sheet.children(review);
+    }
+    let widest = expert.kinds.iter().map(|kind| kind.name.chars().count());
+    let shown = showing(s, expert);
+    // A page is wider than it is tall, so an open review stands beside what it is about,
+    // where the page has a column to spare. Put away, or on a narrow page, it is over what
+    // is read and under the ways to read it: one line until it is asked for.
+    let beside = listed && roomy();
+    let column =
+        |(_, view): &(usize, &View)| matches!(view.family, Family::Outline | Family::Document);
+    let width = match (beside, shown.as_ref().is_none_or(column)) {
+        (false, _) => width,
+        (true, true) => MEASURE,
+        (true, false) => width - ASIDE - 2.0 * GUTTER,
+    };
+    let (mut sheet, whole) = match beside {
+        true => (col().gap(2.0).w(width + 8.0), Some(sheet)),
+        false => (sheet, None),
+    };
     let page = Page {
         expert,
         artifact,
@@ -1845,18 +1968,22 @@ fn sheet(s: &State, expert: &Expert) -> El {
         mark: widest.max().unwrap_or(0) as f32 * 7.0,
         width,
     };
-    let Some((shown, view)) = showing(s, expert) else {
+    let Some((shown, view)) = shown else {
         // An expert that names no view is still read, as the outline of what it built.
         let named = heading(&expert.name.to_uppercase());
-        return outline(&page, questions(sheet).child(named));
+        if whole.is_none() {
+            sheet = sheet.children(review.take());
+        }
+        return aside(whole, outline(&page, sheet.child(named)), review);
     };
     sheet = sheet.child(outputs(expert, shown, view));
-    match view.family {
-        // The questions are listed with the outline. Every view counts them above, and marks
-        // what they ask about.
+    if whole.is_none() {
+        sheet = sheet.children(review.take());
+    }
+    let read = match view.family {
         Family::Outline => {
             let named = heading(&view.name.to_uppercase());
-            outline(&page, questions(sheet).child(named))
+            outline(&page, sheet.child(named))
         }
         Family::Table { rows, columns } => {
             table(&page, &output::table(artifact, rows, columns), sheet)
@@ -1873,7 +2000,30 @@ fn sheet(s: &State, expert: &Expert) -> El {
         Family::Graph { boxes, arrows } => {
             graph(&page, &output::graph(artifact, boxes, arrows), sheet)
         }
-    }
+        Family::Board { cells } => board::board(&page, &output::board(artifact, cells), sheet),
+        Family::Lanes { lanes, cards } => {
+            board::lanes(&page, &output::lanes(artifact, lanes, cards), cards, sheet)
+        }
+        Family::Fishbone {
+            head,
+            bones,
+            causes,
+        } => {
+            let fish = output::fishbone(artifact, head, bones, causes);
+            board::fishbone(&page, &fish, sheet)
+        }
+        Family::Document => board::document(&page, sheet),
+    };
+    aside(whole, read, review)
+}
+
+/// What is read, with the review beside it where the page had the room to spare.
+fn aside(whole: Option<El>, read: El, review: Option<El>) -> El {
+    let (Some(whole), Some(review)) = (whole, review) else {
+        return read;
+    };
+    let both = row().items_start().gap(GUTTER).child(read);
+    whole.child(both.child(review.w(ASIDE).ml(0.0)))
 }
 
 /// The artifact, in the place the map has on screen.
@@ -1897,7 +2047,8 @@ pub(super) fn view(s: &State) -> El {
         bar = bar.child(tabs);
     }
     bar = bar.child(el().grow(1.0));
-    if let Some(ask) = ask(s, expert) {
+    // An update is asked for where the page says it is behind; a first build, here.
+    if let Some(ask) = ask(s, expert).filter(|_| s.artifact(expert).is_none()) {
         bar = bar.child(ask);
     }
     // The stage keeps to the room it is given, as the map does. Every view takes its width from

@@ -10,6 +10,8 @@
 //! went on would. `grounded=1` shows the expert the eval's notes, where it has any. `save=DIR`
 //! writes each run as a session a renderer can read. `trace=1` prints what goes to the model
 //! and what it answers.
+// An eval takes what it needs of the helpers here, and none needs them all.
+#![allow(dead_code)]
 use openrouter_rs::{OpenRouterClient, api::chat::Message};
 use std::path::Path;
 use std::time::Instant;
@@ -72,6 +74,8 @@ fn args(eval: &Eval, config: &mut CloudConfig) -> Result<Args, String> {
             "grounded" => args.grounded = value != "0",
             "save" => args.save = Some(value.into()),
             "trace" => args.trace = value != "0",
+            // Which expert is asked is the eval's own to read, where it has a choice.
+            "expert" => {}
             _ => return Err(format!("Unknown argument {arg}")),
         }
     }

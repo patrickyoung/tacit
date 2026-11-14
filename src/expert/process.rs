@@ -217,6 +217,7 @@ pub static DESIGNER: Expert = Expert {
     id: "process-designer",
     artifact: "process",
     name: "Process",
+    says: "How the work runs each time: the steps, who does them and where it branches.",
     method: 1,
     kinds: KINDS,
     links: LINKS,
