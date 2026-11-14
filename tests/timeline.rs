@@ -1,4 +1,6 @@
+use std::collections::{BTreeMap, BTreeSet};
 use tacit::{
+    artifact::{ArtifactEvent, Node, Op, Question},
     model::{Role, Session},
     session_event::SessionEvent,
     timeline::{Event, Journal, Projection, VERSION},
@@ -639,4 +641,394 @@ fn a_dropped_file_replays_from_the_journal_without_being_read_again() {
     let content = serde_json::to_value(replayed.projection.content()).unwrap();
     assert_eq!(content["attachments"][0]["kind"], "pdf");
     assert_eq!(content["attachment_links"]["attachment-1"], 1);
+}
+
+fn task(id: &str, label: &str, cites: &[u64]) -> Op {
+    Op::Add(Node {
+        id: id.into(),
+        kind: "task".into(),
+        label: label.into(),
+        cites: cites.to_vec(),
+        ..Default::default()
+    })
+}
+fn plan_changed(change: ArtifactEvent) -> Event {
+    Event::ArtifactChanged {
+        artifact: "plan".into(),
+        change,
+    }
+}
+fn plan_built(ops: Vec<Op>, seen: u64) -> Event {
+    plan_changed(ArtifactEvent::Built {
+        expert: "planner".into(),
+        method: 1,
+        ops,
+        seen,
+        note: String::new(),
+    })
+}
+fn plan_guided(instruction: &str, ops: Vec<Op>) -> Event {
+    plan_changed(ArtifactEvent::Guided {
+        expert: "planner".into(),
+        method: 1,
+        instruction: instruction.into(),
+        ops,
+        note: String::new(),
+    })
+}
+
+#[test]
+fn an_artifact_replays_from_the_journal_and_leaves_the_conversation_alone() {
+    use tacit::timeline::content_hash;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    let mut journal = Journal::open(&path, Session::default()).unwrap();
+    for (at, said) in [
+        (10, "Open the shop in December."),
+        (20, "Sam signs the lease first."),
+    ] {
+        journal
+            .append(
+                at,
+                Event::SessionChanged {
+                    change: SessionEvent::capture(&journal.projection.session, said),
+                },
+            )
+            .unwrap();
+    }
+    let talk = journal.projection.clone();
+    // Without an artifact the shared content is what it always was.
+    let content = serde_json::to_value(talk.content()).unwrap();
+    assert!(content.get("artifacts").is_none());
+
+    journal
+        .append(
+            30,
+            plan_built(vec![task("open-shop", "Open the shop", &[1])], 2),
+        )
+        .unwrap();
+    let first = journal.projection.clone();
+    journal
+        .append(
+            40,
+            plan_built(vec![task("sign-lease", "Sign the lease", &[2])], 3),
+        )
+        .unwrap();
+    let second = journal.projection.clone();
+    assert_eq!(second.artifacts["plan"].expert, "planner");
+    assert_eq!(second.artifacts["plan"].nodes.len(), 2);
+    assert_eq!(second.artifacts["plan"].seen, 3);
+
+    // The plan sits beside the conversation: the session is as it was, and so is everything
+    // else a renderer is given.
+    assert_eq!(second.session, talk.session);
+    assert_eq!(
+        content_hash(&second.session).unwrap(),
+        content_hash(&talk.session).unwrap()
+    );
+    let mut with = serde_json::to_value(second.content()).unwrap();
+    let plan = &with["artifacts"]["plan"];
+    assert_eq!(plan["nodes"][0]["label"], "Open the shop");
+    assert_eq!(plan["nodes"][1]["cites"], serde_json::json!([2]));
+    with.as_object_mut().unwrap().remove("artifacts");
+    assert_eq!(with, content);
+
+    // Undo puts a snapshot back, and what the plan had read with it. Discarding leaves none.
+    let snapshot = Box::new((*first.artifacts["plan"]).clone());
+    journal
+        .append(
+            50,
+            plan_changed(ArtifactEvent::Restored {
+                artifact: Some(snapshot),
+                reason: "undo".into(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(journal.projection, first);
+    journal
+        .append(
+            60,
+            plan_changed(ArtifactEvent::Restored {
+                artifact: None,
+                reason: "discard".into(),
+            }),
+        )
+        .unwrap();
+    assert_eq!(journal.projection, talk);
+
+    assert_eq!(journal.at(25).unwrap(), talk);
+    assert_eq!(journal.at(35).unwrap(), first);
+    assert_eq!(journal.at(45).unwrap(), second);
+    assert_eq!(journal.at(55).unwrap(), first);
+    let count = journal.entries.len();
+    drop(journal);
+    let loaded = Journal::read(&path).unwrap();
+    assert_eq!(loaded.entries.len(), count);
+    assert_eq!(loaded.projection, talk);
+    assert_eq!(loaded.at(35).unwrap(), first);
+    assert_eq!(loaded.at(45).unwrap(), second);
+}
+
+#[test]
+fn an_invalid_artifact_event_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    let mut journal = Journal::open(&path, Session::default()).unwrap();
+    journal
+        .append(
+            10,
+            plan_built(vec![task("open-shop", "Open the shop", &[])], 5),
+        )
+        .unwrap();
+    let before = journal.projection.clone();
+    let count = journal.entries.len();
+    let log = journal.root.join("events.jsonl");
+    let bytes = std::fs::read(&log).unwrap();
+    let gone = Op::Remove { id: "gone".into() };
+    let by = |artifact: &str, expert: &str| Event::ArtifactChanged {
+        artifact: artifact.into(),
+        change: ArtifactEvent::Built {
+            expert: expert.into(),
+            method: 1,
+            ops: vec![],
+            seen: 5,
+            note: String::new(),
+        },
+    };
+    let invalid = [
+        // The ID is taken by another node.
+        plan_built(vec![task("open-shop", "Open a shop", &[])], 5),
+        // One edit that cannot apply refuses the edits around it.
+        plan_built(vec![task("hire", "Hire staff", &[]), gone.clone()], 6),
+        plan_built(vec![task("Hire Staff", "Hire staff", &[])], 6),
+        // A build never reads less than the one before.
+        plan_built(vec![], 4),
+        by("plan", "process-designer"),
+        by("The Plan", "planner"),
+        // An instruction is journaled as it was given, with edits that fit.
+        plan_guided(" Sam opens the shop. ", vec![]),
+        plan_guided("Sam opens the shop.", vec![gone.clone()]),
+        // Only a build makes an artifact: an instruction changes one that is there.
+        Event::ArtifactChanged {
+            artifact: "process".into(),
+            change: ArtifactEvent::Guided {
+                expert: "process-designer".into(),
+                method: 1,
+                instruction: "Start with the order.".into(),
+                ops: vec![],
+                note: String::new(),
+            },
+        },
+    ];
+    for event in invalid {
+        assert!(journal.append(20, event.clone()).is_err(), "{event:?}");
+        // In a transaction it takes the valid events with it.
+        let capture = Event::SessionChanged {
+            change: SessionEvent::capture(&journal.projection.session, "A thought"),
+        };
+        let events = vec![capture, event];
+        assert!(journal.append(20, Event::Transaction { events }).is_err());
+        assert_eq!(journal.projection, before);
+        assert_eq!(journal.entries.len(), count);
+    }
+    assert_eq!(std::fs::read(&log).unwrap(), bytes);
+
+    // A projection reduced on its own, as another renderer would, is as careful.
+    let mut p = before.clone();
+    let turn = plan_built(vec![task("hire", "Hire staff", &[]), gone], 6);
+    assert!(p.apply(&turn).is_err());
+    assert_eq!(p, before);
+    drop(journal);
+    assert_eq!(Journal::read(&path).unwrap().projection, before);
+}
+
+#[test]
+fn checkpoint_seeks_match_full_reduction_of_artifact_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    let mut journal = Journal::open(&path, Session::default()).unwrap();
+    for n in 0..150u64 {
+        let thought = n / 3 + 1;
+        let event = match n % 3 {
+            0 => Event::SessionChanged {
+                change: SessionEvent::capture(
+                    &journal.projection.session,
+                    &format!("Thought {thought}"),
+                ),
+            },
+            1 => {
+                let id = format!("task-{thought}");
+                let label = format!("Task {thought}");
+                plan_built(vec![task(&id, &label, &[thought])], thought + 1)
+            }
+            _ => {
+                let title = format!("A plan of {thought} tasks");
+                plan_built(vec![Op::Title { title }], thought + 1)
+            }
+        };
+        journal.append(thought, event).unwrap();
+    }
+    assert_eq!(journal.projection.artifacts["plan"].nodes.len(), 50);
+    let live: Vec<Projection> = [0, 1, 20, 21, 22, 42, 43, 50, 999]
+        .into_iter()
+        .map(|at| journal.at(at).unwrap())
+        .collect();
+    drop(journal);
+    let journal = Journal::read(&path).unwrap();
+    for (at, live) in [0, 1, 20, 21, 22, 42, 43, 50, 999].into_iter().zip(live) {
+        let mut expected = Projection::default();
+        for entry in journal.entries.iter().filter(|e| e.at_ms <= at) {
+            expected.apply(&entry.event).unwrap();
+        }
+        assert_eq!(journal.at(at).unwrap(), expected);
+        assert_eq!(live, expected);
+    }
+}
+
+/// The journal's hash check serialises each parsed event again, so this line is the format.
+#[test]
+fn an_artifact_event_is_journaled_as_the_same_bytes_for_good() {
+    let journaled = r#"{"type":"artifact_changed","artifact":"plan","change":{"kind":"built","expert":"planner","method":1,"ops":[{"op":"add","id":"open-shop","kind":"task","label":"Open the shop","cites":[1]}],"seen":2,"note":""}}"#;
+    let event: Event = serde_json::from_str(journaled).unwrap();
+    assert_eq!(
+        event,
+        plan_built(vec![task("open-shop", "Open the shop", &[1])], 2)
+    );
+    assert_eq!(serde_json::to_string(&event).unwrap(), journaled);
+
+    let journaled = r#"{"type":"artifact_changed","artifact":"plan","change":{"kind":"guided","expert":"planner","method":1,"instruction":"Sam opens the shop.","ops":[{"op":"keep","id":"open-shop","parts":["label"]}],"note":"Kept"}}"#;
+    let event: Event = serde_json::from_str(journaled).unwrap();
+    let keep = Op::Keep {
+        id: "open-shop".into(),
+        parts: BTreeSet::from(["label".to_string()]),
+    };
+    let change = ArtifactEvent::Guided {
+        expert: "planner".into(),
+        method: 1,
+        instruction: "Sam opens the shop.".into(),
+        ops: vec![keep],
+        note: "Kept".into(),
+    };
+    assert_eq!(event, plan_changed(change));
+    assert_eq!(serde_json::to_string(&event).unwrap(), journaled);
+}
+
+#[test]
+fn an_instruction_replays_from_the_journal_with_what_it_decided() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    let mut journal = Journal::open(&path, Session::default()).unwrap();
+    journal
+        .append(
+            10,
+            Event::SessionChanged {
+                change: SessionEvent::capture(&journal.projection.session, "Sign the lease."),
+            },
+        )
+        .unwrap();
+    journal
+        .append(
+            20,
+            plan_built(vec![task("sign-lease", "Sign the lease", &[1])], 2),
+        )
+        .unwrap();
+    let built = journal.projection.clone();
+
+    let told = "Sam signs the lease.";
+    let owner = Op::Edit {
+        id: "sign-lease".into(),
+        kind: None,
+        label: None,
+        body: None,
+        attrs: BTreeMap::from([("owner".to_string(), "Sam".to_string())]),
+        cites: None,
+        follows: None,
+    };
+    let keep = Op::Keep {
+        id: "sign-lease".into(),
+        parts: BTreeSet::from(["owner".to_string()]),
+    };
+    journal
+        .append(30, plan_guided(told, vec![owner, keep]))
+        .unwrap();
+    let guided = journal.projection.clone();
+    let plan = &guided.artifacts["plan"];
+    let lease = plan.node("sign-lease").unwrap();
+    assert_eq!(lease.attrs["owner"], "Sam");
+    assert_eq!(lease.kept, BTreeSet::from(["owner".to_string()]));
+    assert_eq!(plan.directions, [told]);
+    // Nothing was read and nothing was said: the plan is as far along as it was.
+    assert_eq!(plan.seen, 2);
+    assert_eq!(guided.session, built.session);
+
+    drop(journal);
+    let loaded = Journal::read(&path).unwrap();
+    assert_eq!(loaded.projection, guided);
+    assert_eq!(loaded.at(25).unwrap(), built);
+    assert_eq!(loaded.at(35).unwrap(), guided);
+}
+
+#[test]
+fn what_follows_a_note_replays_from_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    let mut journal = Journal::open(&path, Session::default()).unwrap();
+    journal
+        .append(
+            10,
+            Event::SessionChanged {
+                change: SessionEvent::capture(&journal.projection.session, "Open the shop."),
+            },
+        )
+        .unwrap();
+    // Nobody said to insure the shop: a note the user keeps calls for it, and the journal
+    // holds the id it is filed under.
+    let insure = Op::Add(Node {
+        id: "insure".into(),
+        kind: "task".into(),
+        label: "Take out insurance".into(),
+        follows: vec!["k4d1aa".into()],
+        ..Default::default()
+    });
+    let who = Op::Ask(Question {
+        id: "who-insures".into(),
+        about: vec!["insure".into()],
+        text: "Who takes out the insurance?".into(),
+        cites: vec![],
+        follows: vec!["k4d1aa".into()],
+    });
+    let ops = vec![task("open-shop", "Open the shop", &[1]), insure, who];
+    journal.append(20, plan_built(ops, 2)).unwrap();
+    let built = journal.projection.clone();
+    let plan = &built.artifacts["plan"];
+    assert_eq!(plan.node("insure").unwrap().follows, ["k4d1aa"]);
+    assert!(plan.node("insure").unwrap().cites.is_empty());
+    assert!(plan.node("open-shop").unwrap().follows.is_empty());
+    assert_eq!(plan.questions[0].follows, ["k4d1aa"]);
+
+    // A later edit says anew which notes the node follows.
+    let more = Op::Edit {
+        id: "insure".into(),
+        kind: None,
+        label: None,
+        body: None,
+        attrs: BTreeMap::new(),
+        cites: None,
+        follows: Some(vec!["k4d1aa".into(), "k9e0b2".into()]),
+    };
+    journal.append(30, plan_built(vec![more], 2)).unwrap();
+    let grown = journal.projection.clone();
+    let follows = &grown.artifacts["plan"].node("insure").unwrap().follows;
+    assert_eq!(follows, &["k4d1aa", "k9e0b2"]);
+
+    // Reading the journal checks each event against its hash by writing it out again: what
+    // follows a note is written as it was, and what follows none is written as it always was.
+    let saved = std::fs::read_to_string(journal.root.join("events.jsonl")).unwrap();
+    drop(journal);
+    assert_eq!(saved.matches(r#""follows":["k4d1aa"]"#).count(), 2);
+    assert_eq!(saved.matches(r#""follows":["k4d1aa","k9e0b2"]"#).count(), 1);
+    assert_eq!(saved.matches("follows").count(), 3);
+    let loaded = Journal::read(&path).unwrap();
+    assert_eq!(loaded.projection, grown);
+    assert_eq!(loaded.at(25).unwrap(), built);
 }

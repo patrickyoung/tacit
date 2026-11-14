@@ -20,6 +20,7 @@ impl State {
             || self.replay.is_some()
             || self.voice_in_progress()
             || self.directing()
+            || self.desk.directed()
             || self.queued_direction.is_some()
     }
 
@@ -27,9 +28,16 @@ impl State {
         !self.read_only
             && self.replay.is_none()
             && if self.direction_mode {
-                self.agent.is_some()
-                    && !self.direction_draft.text.trim().is_empty()
-                    && !self.input_mode_locked()
+                let ready = match self.reading_artifact() {
+                    // An expert changes what it has built, and does one thing at a time.
+                    Some(expert) => {
+                        self.can_build()
+                            && self.desk.busy().is_none()
+                            && self.artifact(expert).is_some()
+                    }
+                    None => self.agent.is_some(),
+                };
+                ready && !self.direction_draft.text.trim().is_empty() && !self.input_mode_locked()
             } else {
                 !self.draft.text.trim().is_empty()
             }
@@ -82,21 +90,31 @@ impl State {
         }
         // A compact canvas trades part of its margin for larger ideas.
         let slack = if w < 900.0 { 24.0 } else { 0.0 };
-        let above = |bottom: f32| {
+        let between = |top: f32, bottom: f32| {
             let mut camera = camera;
-            camera.fit(content, [w + slack, h + slack - bottom]);
-            camera.pan = camera.pan.map(|p| p - slack / 2.0);
+            camera.fit(content, [w + slack, h + slack - top - bottom]);
+            let [x, y] = camera.pan.map(|p| p - slack / 2.0);
+            camera.pan = [x, y + top];
             camera
         };
         // The ideas stay centered. The floating zoom controls sit in the bottom right corner:
         // ideas with room to spare beside them take the whole canvas, and any others stop
         // above the controls.
-        let whole = above(0.0);
-        if whole.pan[0] >= 200.0 {
-            whole
+        let whole = between(0.0, 0.0);
+        let bottom = if whole.pan[0] >= 200.0 {
+            0.0
         } else {
-            above((32.0 + slack / 2.0).min(h / 2.0))
+            (32.0 + slack / 2.0).min(h / 2.0)
+        };
+        let fitted = between(0.0, bottom);
+        // The tabs float in the top left corner, as wide as there are things to read. Ideas
+        // that would reach their row start below it.
+        let clear = artifact::TABS + 4.0;
+        if fitted.pan[1] >= clear || !artifact::offered(self) {
+            return fitted;
         }
+        // A fit keeps 24 points clear of each edge, less the slack.
+        between((clear - 24.0 + slack / 2.0).min(h / 4.0), bottom)
     }
     pub(super) fn fit_map(&mut self) {
         if self.replay.is_some() {
@@ -306,6 +324,9 @@ pub(super) fn canvas(s: &State, sheet: El, size: [f32; 2]) -> El {
                 .child(kit::caption(count, 11.5, 500.0, MUTED)),
         );
     }
+    if let Some(tabs) = artifact::switcher(s) {
+        map = map.child(tabs.pin(Some(artifact::INSET), Some(artifact::INSET), None, None));
+    }
     map.child(navigation(s))
 }
 
@@ -319,9 +340,12 @@ fn mode_controls(s: &State) -> El {
         .padding(3.0)
         .radius(20.0)
         .fill(kit::wash(1.0));
+    // Guidance is for what is read: the map, or the artifact in its place.
+    let work = s.directs();
+    let direct = format!("Direct the {work}");
     for (title, key, direction) in [
         ("Brainstorm", "mode-brainstorm", false),
-        ("Direct the map", "mode-direct", true),
+        (direct.as_str(), "mode-direct", true),
     ] {
         let active = s.direction_mode == direction;
         modes = modes.child(enabled(
@@ -333,11 +357,13 @@ fn mode_controls(s: &State) -> El {
             .role("tab")
             .focus_selected(active)
             .help(if s.input_mode_locked() {
-                "Finish the current recording or guidance before changing modes."
+                "Finish the current recording or guidance before changing modes.".to_owned()
+            } else if direction && s.reading_artifact().is_some() {
+                format!("Say what to change in the {work}. What you decide stays as you put it.")
             } else if direction {
-                "Give instructions to organize your existing ideas."
+                "Give instructions to organize your existing ideas.".to_owned()
             } else {
-                "Capture ideas and let the map take shape."
+                "Capture ideas and let the map take shape.".to_owned()
             }),
             !s.input_mode_locked(),
         ));
@@ -348,15 +374,23 @@ fn mode_controls(s: &State) -> El {
 fn voice_controls(s: &State) -> El {
     // A running microphone always keeps its stop control, including after a save error.
     if !s.voice_in_progress() {
+        let applying = s.directing()
+            || s.desk.directed()
+            || (s.queued_direction.is_some() && s.pending_recordings.is_empty());
+        // Guidance needs whoever keeps what is read: the map agent, or the artifact's expert.
+        let (guided, able) = match s.reading_artifact() {
+            Some(expert) => (expert.name, s.can_build()),
+            None => ("Map", s.agent.is_some()),
+        };
+        let unavailable = format!("{guided} guidance unavailable");
         let idle = if s.read_only {
             Some("Read-only session")
-        } else if s.directing() || (s.queued_direction.is_some() && s.pending_recordings.is_empty())
-        {
+        } else if applying {
             Some("Applying guidance…")
         } else if s.queued_direction.is_some() {
             Some("Finishing captured thoughts…")
-        } else if s.direction_mode && s.agent.is_none() {
-            Some("Map guidance unavailable")
+        } else if s.direction_mode && !able {
+            Some(unavailable.as_str())
         } else if s.voice_worker.is_none() {
             Some("Voice unavailable")
         } else {
@@ -436,7 +470,7 @@ fn voice_controls(s: &State) -> El {
     controls
 }
 
-fn voice_feedback(s: &State) -> &str {
+fn voice_feedback(s: &State) -> String {
     // Connection failures must stay visible in both input modes.
     if s.voice_in_progress() || s.voice_state == VoiceState::Checking {
         if s.voice_state == VoiceState::Recording && s.voice_status == "Listening with Hex" {
@@ -444,24 +478,27 @@ fn voice_feedback(s: &State) -> &str {
                 "Describe the change. Your guidance is applied when you finish."
             } else {
                 "Listening. Your words appear above as the map takes shape."
-            };
+            }
+            .into();
         }
-        return &s.voice_status;
+        return s.voice_status.clone();
     }
     if s.voice_state == VoiceState::Unavailable && s.voice_worker.is_some() {
-        return &s.voice_status;
+        return s.voice_status.clone();
     }
     if s.direction_mode {
-        return if s.agent.is_none() {
-            "Map guidance needs OpenRouter. You can still capture ideas in Brainstorm."
-        } else {
-            &s.direction_status
+        return match s.reading_artifact() {
+            Some(expert) => s.guidance(expert),
+            None if s.agent.is_none() => {
+                "Map guidance needs OpenRouter. You can still capture ideas in Brainstorm.".into()
+            }
+            None => s.direction_status.clone(),
         };
     }
     if s.voice_worker.is_none() {
-        return "Voice is available in the desktop app. You can type a thought instead.";
+        return "Voice is available in the desktop app. You can type a thought instead.".into();
     }
-    &s.voice_status
+    s.voice_status.clone()
 }
 fn drawer(s: &State) -> El {
     let can_switch = !s.voice_in_progress()
@@ -1139,17 +1176,17 @@ fn dock(s: &State) -> El {
         let field = text_input(draft, style)
             .key("thought-input")
             .label(if s.direction_mode {
-                "Type map guidance"
+                format!("Type {} guidance", s.directs())
             } else {
-                "Type a thought"
+                "Type a thought".to_owned()
             })
             .w_full()
             .color(INK)
             .placeholder(
                 if s.direction_mode {
-                    "Or type map guidance…"
+                    format!("Or type {} guidance…", s.directs())
                 } else {
-                    "Or type a thought…"
+                    "Or type a thought…".to_owned()
                 },
                 MUTED,
             )
@@ -1293,6 +1330,13 @@ fn empty_map(s: &State) -> El {
                     .mt(8.0),
                 ),
         );
+    // What was built from a conversation can outlive the thoughts it was built from.
+    let stage = match artifact::switcher(s) {
+        Some(tabs) => {
+            stage.child(tabs.pin(Some(artifact::INSET), Some(artifact::INSET), None, None))
+        }
+        None => stage,
+    };
     // A recording or queued guidance holds its mode, and then a starter could not open a thought.
     if s.read_only || s.direction_mode && s.input_mode_locked() {
         return stage;
@@ -1741,16 +1785,23 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .help("The knowledge base that informs how your maps are organized. Opens it to read, search and ask.")
             });
         }
-        if !s.story && !s.reading_notes() {
+        let built = s.reading_artifact();
+        if !s.story && !s.reading_notes() && built.is_none() {
             header = artwork(s, header);
         }
-        if !s.read_only
-            && !s.reading_notes()
-            && (!s.history.is_empty() || s.queued_direction.is_some() || s.directing())
-        {
+        // In an artifact, undo is the artifact's own: it takes back a build.
+        let undo = match built {
+            Some(expert) => s.can_undo_artifact(expert),
+            None => {
+                !s.read_only
+                    && !s.reading_notes()
+                    && (!s.history.is_empty() || s.queued_direction.is_some() || s.directing())
+            }
+        };
+        if undo {
             header = header.child(kit::tool(Some(Icon::Undo), "Undo", "undo", State::undo));
         }
-        if (!empty || s.story) && !s.reading_notes() {
+        if (!empty || s.story) && !s.reading_notes() && built.is_none() {
             header = header.child(kit::tool(
                 Some(if s.story { Icon::Map } else { Icon::Thread }),
                 if s.story {
@@ -1765,6 +1816,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let main = if s.reading_notes() {
         room::view(s)
+    } else if s.reading_artifact().is_some() {
+        artifact::view(s)
     } else if s.story {
         kit::stage(col().key("story"))
             .grow(1.0)

@@ -53,5 +53,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             audio.asset
         );
     }
+    // What the experts made: any artifact reads as an outline, whatever its kinds mean.
+    for (name, artifact) in &content.artifacts {
+        println!("\n{name}: {}", artifact.title);
+        for (depth, node) in artifact.outline() {
+            print!("{}{}: {}", "  ".repeat(depth + 1), node.kind, node.label);
+            for (key, value) in &node.attrs {
+                print!(", {key} {value}");
+            }
+            print!(" {:?}", node.cites);
+            // The notes it follows, by the ids they are filed under.
+            match node.follows.is_empty() {
+                true => println!(),
+                false => println!(" follows {:?}", node.follows),
+            }
+        }
+        for link in &artifact.links {
+            println!("{} {} {}", link.from, link.kind, link.to);
+        }
+        for question in &artifact.questions {
+            println!("Open question: {}", question.text);
+        }
+    }
     Ok(())
 }

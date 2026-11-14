@@ -574,16 +574,6 @@ impl Worker {
         Self { send, receive }
     }
 }
-/// "3 model calls and 5210 tokens, $0.0041".
-fn spent(usage: &Usage) -> String {
-    let tokens = usage.prompt_tokens + usage.completion_tokens;
-    let calls = count(usage.calls as usize, "model call");
-    let mut spent = format!("{calls} and {tokens} tokens");
-    if usage.cost > 0.0 {
-        let _ = write!(spent, ", ${:.4}", usage.cost);
-    }
-    spent
-}
 fn research(reader: &Reader, request: &Request, tell: &dyn Fn(String)) -> Result<Finding, String> {
     if !reader.connected() {
         return Err("Asking needs OpenRouter · search and the notes are still here".into());
@@ -609,7 +599,7 @@ fn research(reader: &Reader, request: &Request, tell: &dyn Fn(String)) -> Result
             .map_err(|error| error.replace("your map is safe", "your notes are as they were"))
     };
     let mut finding = answer(&request.library, &request.question, &mut ask, tell)?;
-    finding.spent = spent(&usage);
+    finding.spent = usage.spent();
     Ok(finding)
 }
 

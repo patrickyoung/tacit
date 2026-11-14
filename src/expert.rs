@@ -1,0 +1,924 @@
+//! Experts turn the conversation into artifacts: a plan, a process, a document. An expert is
+//! a definition ([`Expert`]), not an agent: the vocabulary of what it makes, its method in
+//! words, its checks, and the views that draw the result. One loop ([`turn`]) works for all
+//! of them: brief → model → edits → checks → corrections.
+//!
+//! A method's rules live here and hold in a live turn only. `crate::artifact` checks
+//! structure, also at replay; what a kind means is checked when an expert proposes an edit
+//! and never again, so a vocabulary can change without breaking a saved session.
+//!
+//! Models propose, code decides: an edit lands if the structure takes it and the method
+//! permits it, and a refused one goes back to the expert with the reason.
+//!
+//! The user outranks the method. A turn made on their instruction may change anything, and
+//! what it sets is kept: an expert's own turns then leave those parts as they are.
+use crate::artifact::{self, Artifact, Link, Node, Op};
+use crate::model::Session;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub mod brief;
+pub mod day;
+pub mod planner;
+pub mod process;
+pub mod prompt;
+pub mod turn;
+pub mod wire;
+pub mod worker;
+
+pub use day::Calendar;
+pub use turn::{Job, Part, Progress, build};
+
+/// How one kind of artifact is made and drawn. A value, compiled in.
+pub struct Expert {
+    /// Names the expert in the journal: `planner`.
+    pub id: &'static str,
+    /// Names what it makes in the session: `plan`.
+    pub artifact: &'static str,
+    /// What the app calls that: `Plan`.
+    pub name: &'static str,
+    /// The version of this definition, journaled with every build for the record.
+    pub method: u32,
+    pub kinds: &'static [Kind],
+    pub links: &'static [LinkKind],
+    /// The method in words: what the expert listens for and how it works. The vocabulary,
+    /// the listening rules and the answer format are added to it (`prompt::system`).
+    pub builder: &'static str,
+    /// The method's own rule for building on the user's notes, in a sentence for the expert.
+    /// A note gives every expert the shape of the work (`prompt::system`); what of the
+    /// vocabulary a note may fill in, and what only the speakers can say, differs.
+    pub grounding: &'static str,
+    /// What the method finds wanting in an artifact.
+    pub checks: fn(&Artifact, &Session) -> Vec<Finding>,
+    /// Its outputs: a layout family, and what of the vocabulary fills it.
+    pub views: &'static [View],
+}
+/// A kind of node.
+pub struct Kind {
+    pub name: &'static str,
+    /// What it is, in a sentence for the expert.
+    pub says: &'static str,
+    /// The kinds it may sit under.
+    pub under: &'static [&'static str],
+    /// Whether it may sit at the top of the tree.
+    pub top: bool,
+    pub attrs: &'static [Attr],
+    /// Whether it must rest on something said. A grouping of the expert's own need not.
+    pub cites: bool,
+}
+pub struct Attr {
+    pub name: &'static str,
+    /// What it holds, in a few words for the expert.
+    pub says: &'static str,
+    pub reads: Reads,
+}
+/// How an attribute's value reads. Values are text in the journal; this is what a live turn
+/// holds them to, so that a view can place most of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    Text,
+    /// A real calendar day: `2026-12-04`.
+    Day,
+    /// `low`, `medium` or `high`.
+    Level,
+    /// A number and a unit: `3 days`, `2-3 weeks`.
+    Span,
+}
+/// A kind of link.
+pub struct LinkKind {
+    pub name: &'static str,
+    /// What it means and which way it runs, in a sentence for the expert.
+    pub says: &'static str,
+    /// The kinds it may run from, and to.
+    pub from: &'static [&'static str],
+    pub to: &'static [&'static str],
+    /// Whether following it may lead back to where it began.
+    pub loops: bool,
+}
+/// One output of an expert: view code is written once for each family, and a definition
+/// only says what fills it.
+pub struct View {
+    pub name: &'static str,
+    pub family: Family,
+}
+pub enum Family {
+    /// The tree, indented.
+    Outline,
+    /// Nodes of the kinds in `rows`, an attribute to a column.
+    Table {
+        rows: &'static [&'static str],
+        columns: &'static [&'static str],
+    },
+    /// Nodes of the kinds in `rows` on a time axis, from the day in one attribute to the day
+    /// in another, with the links of one kind as arrows. Such a link runs from the node that
+    /// waits to the one it waits for.
+    Timeline {
+        rows: &'static [&'static str],
+        start: &'static str,
+        end: &'static str,
+        arrows: &'static str,
+    },
+    /// Nodes of the kinds in `boxes` as boxes, with the links of one kind as arrows. Such a
+    /// link runs from a node to what follows it.
+    Graph {
+        boxes: &'static [&'static str],
+        arrows: &'static str,
+    },
+}
+
+/// Something the method finds wanting, said to the expert in its brief.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finding {
+    /// What kind of trouble: `no_owner`.
+    pub strain: &'static str,
+    /// The nodes it is about.
+    pub nodes: Vec<String>,
+    pub fact: String,
+    pub advice: &'static str,
+}
+impl Finding {
+    pub fn note(&self) -> String {
+        format!("{} {}", self.fact, self.advice)
+    }
+}
+/// One finding about every node a check names, and none when it names none.
+fn finding(
+    strain: &'static str,
+    nodes: Vec<String>,
+    says: &str,
+    advice: &'static str,
+) -> Option<Finding> {
+    let fact = format!("{says}: {}.", nodes.join(", "));
+    (!nodes.is_empty()).then_some(Finding {
+        strain,
+        nodes,
+        fact,
+        advice,
+    })
+}
+/// The nodes a check names, as a finding names them.
+fn ids<'a>(nodes: impl Iterator<Item = &'a Node>) -> Vec<String> {
+    nodes.map(|node| node.id.clone()).collect()
+}
+
+/// Every expert there is.
+pub static ALL: &[&Expert] = &[&planner::PLANNER, &process::DESIGNER];
+pub fn find(id: &str) -> Option<&'static Expert> {
+    ALL.iter().copied().find(|expert| expert.id == id)
+}
+/// The expert that keeps the artifact of this name.
+pub fn keeper(artifact: &str) -> Option<&'static Expert> {
+    ALL.iter()
+        .copied()
+        .find(|expert| expert.artifact == artifact)
+}
+
+/// "a task", "an owner".
+fn a(word: &str) -> String {
+    let an = word.starts_with(['a', 'e', 'i', 'o', 'u']);
+    format!("{} {word}", if an { "an" } else { "a" })
+}
+/// "A task", where a sentence begins with it.
+fn one(word: &str) -> String {
+    let an = word.starts_with(['a', 'e', 'i', 'o', 'u']);
+    format!("{} {word}", if an { "An" } else { "A" })
+}
+fn join(words: Vec<String>, last: &str) -> String {
+    match words.split_last() {
+        None => String::new(),
+        Some((only, [])) => only.clone(),
+        Some((end, rest)) => format!("{} {last} {end}", rest.join(", ")),
+    }
+}
+/// "a goal, a phase or a task".
+fn either(words: &[&str]) -> String {
+    join(words.iter().map(|word| a(word)).collect(), "or")
+}
+/// "goal, phase and task".
+fn all<'a>(words: impl Iterator<Item = &'a str>) -> String {
+    join(words.map(str::to_owned).collect(), "and")
+}
+
+impl Reads {
+    /// How such a value is written, for the expert.
+    pub fn form(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Day => "a day, written year-month-day as 2025-01-31",
+            Self::Level => "low, medium or high",
+            Self::Span => "a number and a unit, as 3 days or 2-3 weeks",
+        }
+    }
+    pub fn reads(self, value: &str) -> bool {
+        match self {
+            Self::Text => true,
+            Self::Day => day::of(value).is_some(),
+            Self::Level => matches!(value, "low" | "medium" | "high"),
+            Self::Span => day::span(value),
+        }
+    }
+}
+impl Kind {
+    /// Where it sits, in words: "at the top, or under a goal or a phase".
+    fn place(&self) -> String {
+        match (self.top, self.under) {
+            (true, []) => "at the top".into(),
+            (true, under) => format!("at the top, or under {}", either(under)),
+            (false, under) => format!("under {}", either(under)),
+        }
+    }
+    pub fn attr(&self, name: &str) -> Option<&Attr> {
+        self.attrs.iter().find(|attr| attr.name == name)
+    }
+    /// Whether a node of this kind may hold this value under this name.
+    fn holds(&self, name: &str, value: &str) -> Result<(), String> {
+        let Some(attr) = self.attr(name) else {
+            let has = match self.attrs {
+                [] => "no attributes".to_owned(),
+                attrs => all(attrs.iter().map(|attr| attr.name)),
+            };
+            return Err(format!(
+                "{} has no attribute {name}: it has {has}. Leave {name} out, or clear it with an empty value",
+                one(self.name)
+            ));
+        };
+        if !attr.reads.reads(value) {
+            return Err(format!(
+                "{name} is {}, and {value:?} is not. When nothing said fixes one, leave it out and keep the words in the text",
+                attr.reads.form()
+            ));
+        }
+        Ok(())
+    }
+}
+impl Expert {
+    /// "The planner", as its errors name it.
+    pub fn who(&self) -> String {
+        format!("The {}", self.id.replace('-', " "))
+    }
+    pub fn kind(&self, name: &str) -> Option<&Kind> {
+        self.kinds.iter().find(|kind| kind.name == name)
+    }
+    fn known(&self, name: &str) -> Result<&Kind, String> {
+        self.kind(name).ok_or_else(|| {
+            let kinds = all(self.kinds.iter().map(|kind| kind.name));
+            format!("There is no kind {name}; the kinds are {kinds}")
+        })
+    }
+    /// Whether a node is of a kind there is, and sits where that kind may.
+    fn sits<'a>(&'a self, artifact: &Artifact, node: &Node) -> Result<&'a Kind, String> {
+        let kind = self.known(&node.kind)?;
+        let parent = node.parent.as_deref().and_then(|id| artifact.node(id));
+        match parent {
+            None if kind.top => Ok(kind),
+            None => Err(format!(
+                "{} sits {}, not at the top",
+                one(kind.name),
+                kind.place()
+            )),
+            Some(parent) if kind.under.contains(&parent.kind.as_str()) => Ok(kind),
+            Some(parent) => Err(format!(
+                "{} cannot sit under {} ({}); it sits {}",
+                one(kind.name),
+                a(&parent.kind),
+                parent.id,
+                kind.place()
+            )),
+        }
+    }
+    /// Whether a link is of a kind there is, between kinds it may join, and closes no loop it
+    /// may not.
+    fn joins(&self, artifact: &Artifact, link: &Link) -> Result<(), String> {
+        let Some(kind) = self.links.iter().find(|kind| kind.name == link.kind) else {
+            let links = all(self.links.iter().map(|kind| kind.name));
+            return Err(match self.links {
+                [] => format!("{} has no links", one(&self.name.to_lowercase())),
+                _ => format!("There is no link {}; the links are {links}", link.kind),
+            });
+        };
+        for (end, id, may) in [("from", &link.from, kind.from), ("to", &link.to, kind.to)] {
+            let Some(node) = artifact.node(id) else {
+                continue;
+            };
+            if !may.contains(&node.kind.as_str()) {
+                return Err(format!(
+                    "{} runs {end} {}, and {id} is {}",
+                    kind.name,
+                    either(may),
+                    a(&node.kind)
+                ));
+            }
+        }
+        if !kind.loops && leads(artifact, kind.name, &link.to, &link.from) {
+            return Err(format!(
+                "{} already leads to {} by {}, so this link would close a loop",
+                link.to, link.from, kind.name
+            ));
+        }
+        Ok(())
+    }
+    /// A definition is data, and this is its type check: every word it uses is one it
+    /// defines, spelled as the journal spells words.
+    pub fn check(&self) -> Result<(), String> {
+        let word = |word: &str| {
+            let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+            if word.is_empty() || word.len() > 40 || !word.bytes().all(plain) {
+                return Err(format!("{word:?} is not one lowercase word"));
+            }
+            Ok(())
+        };
+        artifact::slug("Expert", self.id)?;
+        artifact::slug("Artifact", self.artifact)?;
+        let kind = |name: &str| self.known(name).map(|_| ());
+        let attr = |name: &str| {
+            let held = self.kinds.iter().any(|kind| kind.attr(name).is_some());
+            held.then_some(())
+                .ok_or(format!("No kind has the attribute {name}"))
+        };
+        let link = |name: &str| {
+            let known = self.links.iter().any(|link| link.name == name);
+            known
+                .then_some(())
+                .ok_or(format!("There is no link {name}"))
+        };
+        // An axis of days places by what reads as a day, in every kind that holds it.
+        let day = |name: &str| {
+            attr(name)?;
+            let mut held = self.kinds.iter().filter_map(|kind| kind.attr(name));
+            held.all(|attr| attr.reads == Reads::Day)
+                .then_some(())
+                .ok_or(format!("The attribute {name} does not read as a day"))
+        };
+        let mut named = BTreeSet::new();
+        for each in self.kinds {
+            word(each.name)?;
+            if !named.insert(each.name) {
+                return Err(format!("The kind {} is defined twice", each.name));
+            }
+            if !each.top && each.under.is_empty() {
+                return Err(format!("The kind {} can sit nowhere", each.name));
+            }
+            each.under.iter().try_for_each(|name| kind(name))?;
+            for attr in each.attrs {
+                word(attr.name)?;
+                // What the user decided is kept by name and told by name, a node's own parts
+                // among its attributes, so a name means one thing.
+                let own = |part: &&str| *part == attr.name || wording(part) == attr.name;
+                if artifact::OWN.iter().any(own) {
+                    return Err(format!(
+                        "{} names a part of every node, so no attribute can",
+                        attr.name
+                    ));
+                }
+            }
+        }
+        for each in self.links {
+            word(each.name)?;
+            let ends = each.from.iter().chain(each.to);
+            ends.copied().try_for_each(kind)?;
+        }
+        for view in self.views {
+            match &view.family {
+                Family::Outline => {}
+                Family::Table { rows, columns } => {
+                    rows.iter().copied().try_for_each(kind)?;
+                    columns.iter().copied().try_for_each(attr)?;
+                }
+                Family::Timeline {
+                    rows,
+                    start,
+                    end,
+                    arrows,
+                } => {
+                    rows.iter().copied().try_for_each(kind)?;
+                    day(start)?;
+                    day(end)?;
+                    link(arrows)?;
+                }
+                Family::Graph { boxes, arrows } => {
+                    boxes.iter().copied().try_for_each(kind)?;
+                    link(arrows)?;
+                    // An arrow is drawn from one box to another.
+                    let boxed = |ends: &[&str]| ends.iter().any(|end| boxes.contains(end));
+                    let mut drawn = self.links.iter().filter(|link| link.name == *arrows);
+                    if !drawn.any(|link| boxed(link.from) && boxed(link.to)) {
+                        return Err(format!("The link {arrows} joins no two boxes"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether links of one kind lead from one node to another, however many steps away.
+pub fn leads(artifact: &Artifact, kind: &str, from: &str, to: &str) -> bool {
+    let (mut reached, mut waiting) = (BTreeSet::from([from]), vec![from]);
+    while let Some(at) = waiting.pop() {
+        let on = artifact.links.iter();
+        for link in on.filter(|link| link.kind == kind && link.from == at) {
+            if link.to == to {
+                return true;
+            }
+            if reached.insert(&link.to) {
+                waiting.push(&link.to);
+            }
+        }
+    }
+    false
+}
+
+/// Everything said and still standing, by the number it was said under, which is also the
+/// order it was said in. This is what an expert reads and what a node may cite. A thought the
+/// map combined from several keeps each one's words under its own number, so words folded
+/// into an older thought after a build are still new to the next one.
+pub fn said(session: &Session) -> BTreeMap<u64, &str> {
+    let mut said = BTreeMap::new();
+    let parked = session.parked.iter().map(|parked| &parked.thought);
+    for thought in session.thoughts.iter().chain(parked) {
+        let parts: Option<Vec<(u64, &str)>> = thought
+            .evidence
+            .iter()
+            .map(|key| {
+                let id = key.strip_prefix("thought-")?.parse().ok()?;
+                Some((id, session.sources.get(key)?.as_str()))
+            })
+            .collect();
+        match parts {
+            Some(parts) if !parts.is_empty() => said.extend(parts),
+            // Its sources are named some other way, as an older session's are: read it whole.
+            _ => {
+                said.insert(thought.id, thought.text.as_str());
+            }
+        }
+    }
+    said
+}
+/// Whether something was said that an artifact which has read up to `seen` has not. Not
+/// `next_id > seen`: an undone capture leaves `next_id` raised with nothing new to read.
+pub fn behind(session: &Session, seen: u64) -> bool {
+    said(session).range(seen..).next().is_some()
+}
+/// The nodes left resting on nothing: each cites what was said, and none of it still stands.
+pub fn adrift<'a>(
+    artifact: &'a Artifact,
+    said: &'a BTreeMap<u64, &str>,
+) -> impl Iterator<Item = &'a Node> {
+    let stands = |node: &&Node| node.cites.iter().any(|id| said.contains_key(id));
+    let cited = artifact.nodes.iter().filter(|node| !node.cites.is_empty());
+    cited.filter(move |node| !stands(node))
+}
+/// Whether an update has something to do: something was said that the artifact has not read,
+/// or what a node rested on was removed from the conversation.
+pub fn stale(artifact: &Artifact, session: &Session) -> bool {
+    let said = said(session);
+    said.range(artifact.seen..).next().is_some() || adrift(artifact, &said).next().is_some()
+}
+
+/// What a turn is held to: what was said and still stands, as far as it has been shown, on
+/// whose word the turn is made, and what it has read of the user's knowledge base.
+#[derive(Clone, Copy)]
+pub struct Shown<'a> {
+    pub said: &'a BTreeMap<u64, &'a str>,
+    /// Thoughts from this number on have not been shown yet.
+    pub upto: u64,
+    /// The turn carries out the user's own instruction. It may change what they decided
+    /// before, and what it adds may rest on their word alone.
+    pub user: bool,
+    /// The notes this turn has read in full, by id: an item follows only those. `None` when
+    /// the user keeps no notes, and the turn is then told nothing of following.
+    pub notes: Option<&'a BTreeSet<String>>,
+}
+impl Shown<'_> {
+    fn follow(&self, id: &str) -> Result<(), String> {
+        if self.notes.is_some_and(|opened| opened.contains(id)) {
+            return Ok(());
+        }
+        Err(format!(
+            "You have not read the note [{id}]; follow only a note you opened with OPEN"
+        ))
+    }
+    fn cite(&self, id: u64) -> Result<(), String> {
+        if !self.said.contains_key(&id) {
+            return Err(format!(
+                "#{id} is not a thought in this conversation; cite only thoughts you were shown"
+            ));
+        }
+        if id >= self.upto {
+            return Err(format!(
+                "You were not shown #{id}; cite only thoughts you were shown"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A part of a node as an expert is told of it: its answers call the body `text`.
+pub fn wording(part: &str) -> &str {
+    match part {
+        artifact::BODY => "text",
+        artifact::PARENT => "place",
+        part => part,
+    }
+}
+/// What the user decided about a node, in those words: the node's own parts, then its
+/// attributes.
+pub fn kept(node: &Node) -> Vec<&str> {
+    let own = artifact::OWN.into_iter();
+    let own = own.filter(|part| node.kept.contains(*part));
+    let attrs = node.kept.iter().map(String::as_str);
+    let attrs = attrs.filter(|part| !artifact::OWN.contains(part));
+    own.chain(attrs).map(wording).collect()
+}
+const USERS: &str = "Only the user decides what is kept";
+/// What the user decided stays as they left it through an expert's own turn: such a node is
+/// not taken out, and each part they decided keeps what it held.
+fn decided(before: &Artifact, after: &Artifact) -> Result<(), String> {
+    let mut kept = before.nodes.iter().filter(|node| !node.kept.is_empty());
+    let Some(first) = kept.next() else {
+        return Ok(());
+    };
+    let ask = "ask a question instead when what was said since goes against it";
+    let now: BTreeMap<&str, &Node> = after.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    for old in [first].into_iter().chain(kept) {
+        let id = &old.id;
+        let Some(node) = now.get(id.as_str()) else {
+            return Err(format!("The user decided {id}, so it stays: {ask}"));
+        };
+        if node.kept != old.kept {
+            return Err(USERS.into());
+        }
+        if let Some(part) = old
+            .kept
+            .iter()
+            .find(|part| old.part(part) != node.part(part))
+        {
+            let part = wording(part);
+            return Err(format!(
+                "The user decided the {part} of {id}, so it stays as it is: {ask}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The method's say on one edit, given the artifact before it and after. The step has
+/// already checked the structure. Only what the edit brings is held to the rules, so a node
+/// from an older version of the method can still be reworded.
+fn permit(
+    expert: &Expert,
+    before: &Artifact,
+    after: &Artifact,
+    op: &Op,
+    shown: &Shown,
+) -> Result<(), String> {
+    if !shown.user {
+        decided(before, after)?;
+    }
+    // A node of a kind that must rest on something rests on what was said, or has its place
+    // from a note the user filed.
+    let rests = |kind: &Kind, node: &Node| {
+        if !kind.cites || shown.user || !node.cites.is_empty() || !node.follows.is_empty() {
+            return Ok(());
+        }
+        let (kind, id) = (one(kind.name), &node.id);
+        Err(match shown.notes {
+            Some(_) => format!(
+                "{kind} rests on what was said or on a note: cite the thoughts {id} comes from, follow the note you opened that calls for it, or ask a question instead"
+            ),
+            None => format!(
+                "{kind} rests on what was said: cite the thoughts {id} comes from, or ask a question instead"
+            ),
+        })
+    };
+    match op {
+        Op::Add(node) => {
+            if !node.kept.is_empty() && !shown.user {
+                return Err(USERS.into());
+            }
+            let kind = expert.sits(after, node)?;
+            for (name, value) in &node.attrs {
+                kind.holds(name, value)?;
+            }
+            rests(kind, node)?;
+            node.cites.iter().try_for_each(|id| shown.cite(*id))?;
+            node.follows.iter().try_for_each(|id| shown.follow(id))
+        }
+        Op::Edit {
+            id,
+            kind: changed,
+            attrs,
+            cites,
+            follows,
+            ..
+        } => {
+            let (Some(old), Some(node)) = (before.node(id), after.node(id)) else {
+                return Ok(());
+            };
+            let kind = expert.known(&node.kind)?;
+            if changed.is_some() {
+                // What it holds and what hangs from it must suit what it has become.
+                expert.sits(after, node)?;
+                for (name, value) in &node.attrs {
+                    kind.holds(name, value)?;
+                }
+                for child in after.children(Some(id)) {
+                    expert.sits(after, child)?;
+                }
+            }
+            for name in attrs.keys() {
+                // An attribute that was cleared is no longer there to judge.
+                if let Some(value) = node.attrs.get(name) {
+                    kind.holds(name, value)?;
+                }
+            }
+            if changed.is_some() || cites.is_some() || follows.is_some() {
+                rests(kind, node)?;
+            }
+            let new = node.cites.iter().filter(|id| !old.cites.contains(id));
+            new.copied().try_for_each(|id| shown.cite(id))?;
+            let new = node.follows.iter().filter(|id| !old.follows.contains(id));
+            new.map(String::as_str).try_for_each(|id| shown.follow(id))
+        }
+        Op::Move { id, .. } => match after.node(id) {
+            Some(node) => expert.sits(after, node).map(|_| ()),
+            None => Ok(()),
+        },
+        Op::Link(link) => expert.joins(after, link),
+        Op::Ask(question) => {
+            let old = before.questions.iter().find(|q| q.id == question.id);
+            let held = |id: &u64| old.is_some_and(|q| q.cites.contains(id));
+            let new = question.cites.iter().filter(|id| !held(id));
+            new.copied().try_for_each(|id| shown.cite(id))?;
+            let held = |id: &&String| old.is_some_and(|q| q.follows.contains(id));
+            let new = question.follows.iter().filter(|id| !held(id));
+            new.map(String::as_str).try_for_each(|id| shown.follow(id))
+        }
+        Op::Keep { .. } | Op::Release { .. } if !shown.user => Err(USERS.into()),
+        Op::Order { .. }
+        | Op::Remove { .. }
+        | Op::Unlink { .. }
+        | Op::Settle { .. }
+        | Op::Title { .. }
+        | Op::Keep { .. }
+        | Op::Release { .. } => Ok(()),
+    }
+}
+
+/// An edit an expert proposed that did not land, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rejection {
+    pub op: Op,
+    pub reason: String,
+}
+/// What a turn's edits came to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub artifact: Artifact,
+    /// The edits that took effect, in order. Journal exactly these.
+    pub ops: Vec<Op>,
+    pub rejected: Vec<Rejection>,
+}
+/// The nodes an edit points at.
+fn names(op: &Op) -> Vec<&String> {
+    match op {
+        Op::Add(node) => node.parent.iter().collect(),
+        Op::Edit { id, .. } | Op::Remove { id } | Op::Keep { id, .. } | Op::Release { id } => {
+            vec![id]
+        }
+        Op::Move { id, parent } => parent.iter().chain([id]).collect(),
+        Op::Link(link) => vec![&link.from, &link.to],
+        Op::Unlink { from, to, .. } => vec![from, to],
+        Op::Ask(question) => question.about.iter().collect(),
+        Op::Order { .. } | Op::Settle { .. } | Op::Title { .. } => vec![],
+    }
+}
+/// The parts of a node an edit sets, whether or not they held the same before.
+fn sets(op: &Op) -> Option<(&String, BTreeSet<String>)> {
+    match op {
+        Op::Add(node) => Some((&node.id, node.parts())),
+        Op::Edit {
+            id,
+            kind,
+            label,
+            body,
+            attrs,
+            ..
+        } => {
+            let own = [
+                (kind, artifact::KIND),
+                (label, artifact::LABEL),
+                (body, artifact::BODY),
+            ];
+            let own = own.into_iter().filter(|(set, _)| set.is_some());
+            let own = own.map(|(_, part)| part.to_owned());
+            Some((id, own.chain(attrs.keys().cloned()).collect()))
+        }
+        Op::Move { id, .. } => Some((id, BTreeSet::from([artifact::PARENT.to_owned()]))),
+        _ => None,
+    }
+}
+/// Lenient application for a live turn. Each edit is tried by itself on a copy: it lands if
+/// the structure takes it and the method permits it, one that changes nothing is dropped, and
+/// a refusal comes back with its reason for the expert to act on.
+///
+/// What a turn sets on the user's instruction is theirs from then on, so such a turn ends
+/// with the edits that keep it. A node they released in the same breath is left free.
+pub fn apply(expert: &Expert, current: &Artifact, ops: &[Op], shown: &Shown) -> Outcome {
+    let mut work = current.clone();
+    let mut set = BTreeMap::<&String, BTreeSet<String>>::new();
+    // The nodes the user handed back in this turn, whether or not anything of them was kept.
+    let mut freed = BTreeSet::<&String>::new();
+    let (mut applied, mut rejected) = (Vec::<usize>::new(), Vec::<(usize, String)>::new());
+    // The nodes this turn took out. A further edit to one of them is spent, not wrong.
+    let mut gone = BTreeSet::<String>::new();
+    let mut queue: Vec<usize> = (0..ops.len().min(artifact::MAX_OPS)).collect();
+    // An edit can depend on a later one, so whatever was refused is tried again for as long
+    // as the pass before it changed the artifact.
+    loop {
+        let before = applied.len();
+        rejected.clear();
+        for &index in &queue {
+            let op = &ops[index];
+            let mut trial = work.clone();
+            let result = artifact::step(&mut trial, op)
+                .and_then(|()| trial.validate())
+                .and_then(|()| permit(expert, &work, &trial, op, shown));
+            if result.is_ok() && shown.user {
+                if let Some((id, parts)) = sets(op) {
+                    set.entry(id).or_default().extend(parts);
+                }
+                if let Op::Release { id } = op {
+                    freed.insert(id);
+                }
+            }
+            match result {
+                Ok(()) if trial == work => {}
+                Ok(()) => {
+                    let left = work.nodes.iter().filter(|n| trial.node(&n.id).is_none());
+                    gone.extend(left.map(|n| n.id.clone()));
+                    work = trial;
+                    applied.push(index);
+                }
+                Err(_) if names(op).into_iter().any(|id| gone.contains(id)) => {}
+                Err(reason) => rejected.push((index, reason)),
+            }
+        }
+        if rejected.is_empty() || applied.len() == before {
+            break;
+        }
+        queue = rejected.iter().map(|(index, _)| *index).collect();
+    }
+    let rejected = rejected.into_iter().map(|(index, reason)| Rejection {
+        op: ops[index].clone(),
+        reason,
+    });
+    let rejected = rejected.collect();
+    let mut ops: Vec<Op> = applied.iter().map(|index| ops[*index].clone()).collect();
+    let mut keeps = vec![];
+    for (id, parts) in set {
+        let Some(node) = work.node(id).filter(|_| !freed.contains(id)) else {
+            continue;
+        };
+        let parts = &parts - &node.kept;
+        if parts.is_empty() {
+            continue;
+        }
+        let (id, mut trial) = (id.clone(), work.clone());
+        let keep = Op::Keep { id, parts };
+        let kept = artifact::step(&mut trial, &keep).and_then(|()| trial.validate());
+        if kept.is_ok() {
+            work = trial;
+            keeps.push(keep);
+        }
+    }
+    ops.extend(keeps);
+    Outcome {
+        artifact: work,
+        ops,
+        rejected,
+    }
+}
+
+/// What stands in the way of a good artifact: what every artifact is checked for, then the
+/// expert's own checks.
+pub fn findings(expert: &Expert, artifact: &Artifact, session: &Session) -> Vec<Finding> {
+    let said = said(session);
+    // A node still rests on something for as long as one thought it cites stands.
+    let adrift: Vec<String> = adrift(artifact, &said).map(|n| n.id.clone()).collect();
+    let mut found = vec![];
+    if !adrift.is_empty() {
+        found.push(Finding {
+            strain: "gone",
+            fact: format!(
+                "What these rested on was removed from the conversation: {}.",
+                adrift.join(", ")
+            ),
+            nodes: adrift,
+            advice: "Cite what else each rests on, or remove it if nothing does.",
+        });
+    }
+    found.extend((expert.checks)(artifact, session));
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_definition_uses_only_words_it_defines() {
+        for expert in ALL {
+            expert.check().unwrap();
+            assert_eq!(find(expert.id).map(|e| e.id), Some(expert.id));
+            assert_eq!(keeper(expert.artifact).map(|e| e.id), Some(expert.id));
+        }
+    }
+    #[test]
+    fn a_timeline_is_bound_to_attributes_that_read_as_days() {
+        let bound = |start, end| {
+            let family = Family::Timeline {
+                rows: &["task"],
+                start,
+                end,
+                arrows: "depends_on",
+            };
+            let name = "Timeline";
+            let views = Box::leak(Box::new([View { name, family }]));
+            Expert {
+                views,
+                ..planner::PLANNER
+            }
+            .check()
+        };
+        assert_eq!(bound("start", "due"), Ok(()));
+        let owner = "The attribute owner does not read as a day";
+        assert_eq!(bound("owner", "due"), Err(owner.into()));
+        let effort = "The attribute effort does not read as a day";
+        assert_eq!(bound("start", "effort"), Err(effort.into()));
+        let finish = "No kind has the attribute finish";
+        assert_eq!(bound("start", "finish"), Err(finish.into()));
+    }
+    #[test]
+    fn a_graph_is_bound_to_a_link_that_joins_its_boxes() {
+        let bound = |boxes, arrows| {
+            let family = Family::Graph { boxes, arrows };
+            let name = "Flow";
+            let views = Box::leak(Box::new([View { name, family }]));
+            Expert {
+                views,
+                ..process::DESIGNER
+            }
+            .check()
+        };
+        assert_eq!(bound(&["step", "decision"], "then"), Ok(()));
+        let kind =
+            "There is no kind task; the kinds are trigger, stage, step, decision and outcome";
+        assert_eq!(bound(&["step", "task"], "then"), Err(kind.into()));
+        let link = "There is no link depends_on";
+        assert_eq!(bound(&["step"], "depends_on"), Err(link.into()));
+        // A trigger only leads on and an outcome is only led to: no arrow could be drawn.
+        let ends = "The link then joins no two boxes";
+        assert_eq!(bound(&["trigger"], "then"), Err(ends.into()));
+        assert_eq!(bound(&["outcome", "stage"], "then"), Err(ends.into()));
+    }
+    #[test]
+    fn no_attribute_is_named_like_a_part_every_node_has() {
+        let named = |name| {
+            let says = "what it is called";
+            let reads = Reads::Text;
+            let attrs = Box::leak(Box::new([Attr { name, says, reads }]));
+            let kinds = Box::leak(Box::new([Kind {
+                name: "goal",
+                says: "The outcome the plan is for.",
+                under: &[],
+                top: true,
+                attrs,
+                cites: true,
+            }]));
+            Expert {
+                kinds,
+                links: &[],
+                views: &[],
+                ..planner::PLANNER
+            }
+            .check()
+        };
+        assert_eq!(named("owner"), Ok(()));
+        // Its own parts, and the words they are told to the user in.
+        for part in ["kind", "label", "body", "parent", "text", "place"] {
+            let taken = format!("{part} names a part of every node, so no attribute can");
+            assert_eq!(named(part), Err(taken));
+        }
+    }
+    #[test]
+    fn lists_read_as_they_are_spoken() {
+        assert_eq!(either(&["goal"]), "a goal");
+        assert_eq!(either(&["goal", "epic"]), "a goal or an epic");
+        assert_eq!(
+            either(&["goal", "phase", "task"]),
+            "a goal, a phase or a task"
+        );
+        assert_eq!(all(["owner", "due"].into_iter()), "owner and due");
+        assert_eq!(all([].into_iter()), "");
+    }
+}

@@ -400,27 +400,39 @@ pub fn knowledge(
         let recent = &filed[filed.len().saturating_sub(12)..];
         about.extend(recent.iter().map(|t| (1.0, t.text.as_str())));
     }
-    // Ideas only: a note on a source or an overview of a topic is reached through them.
-    let limit = if place { NEAR_PLACE } else { NEAR };
+    if !place {
+        return levels(library, &about, "map");
+    }
+    let near = nearest(library, &about, NEAR_PLACE);
+    if !near.is_empty() {
+        out.push_str("\nKNOWLEDGE\n");
+        cards(&mut out, library, &near);
+    }
+    out
+}
+/// The notes nearest what a turn's work is about. Ideas only: a note on a source or an overview
+/// of a topic is reached through them.
+fn nearest<'a>(library: &'a Library, about: &[(f32, &str)], limit: usize) -> Vec<&'a Note> {
     let idea = |note: &&Note| note.kind == Kind::Idea;
-    let near = library.nearest(&about, limit + SPARE);
-    let near: Vec<&Note> = near.into_iter().filter(idea).take(limit).collect();
-    if place && near.is_empty() {
-        return out;
+    let near = library.nearest(about, limit + SPARE);
+    near.into_iter().filter(idea).take(limit).collect()
+}
+fn cards(out: &mut String, library: &Library, notes: &[&Note]) {
+    for note in notes {
+        let _ = writeln!(out, "{}", library.card(note));
     }
-    out.push_str("\nKNOWLEDGE\n");
-    let cards = |out: &mut String, notes: &[&Note]| {
-        for note in notes {
-            let _ = writeln!(out, "{}", library.card(note));
-        }
-    };
-    if place {
-        cards(&mut out, &near);
-        return out;
-    }
+}
+/// The knowledge base a level at a time, as a section of a brief: the topics it holds, the
+/// overview of the topics the work falls in, a line of each note near the work and of the
+/// notes those link to. `about` is what the work is about, in parts, each with how much its
+/// words count, and `what` is the brief's word for the work: "map". The experts
+/// (`crate::expert`) are shown the same levels of what they build from.
+pub fn levels(library: &Library, about: &[(f32, &str)], what: &str) -> String {
+    let mut out = String::from("\nKNOWLEDGE\n");
     out.push_str(&library.index());
+    let near = nearest(library, about, NEAR);
     if near.is_empty() {
-        out.push_str("No note is near this map so far.\n");
+        let _ = writeln!(out, "No note is near this {what} so far.");
         return out;
     }
     // How the topics most of the nearest notes are in hang together, where that is written.
@@ -438,8 +450,8 @@ pub fn knowledge(
     for outline in outlines.take(OVERVIEWS) {
         out.push_str(&outline);
     }
-    out.push_str("Nearest this map:\n");
-    cards(&mut out, &near);
+    let _ = writeln!(out, "Nearest this {what}:");
+    cards(&mut out, library, &near);
     // One link on from the nearest: what a note builds on is often what explains it.
     let mut linked: Vec<&Note> = vec![];
     for note in near.iter().take(3) {
@@ -454,7 +466,7 @@ pub fn knowledge(
     }
     if !linked.is_empty() {
         out.push_str("Linked to those:\n");
-        cards(&mut out, &linked);
+        cards(&mut out, library, &linked);
     }
     out
 }

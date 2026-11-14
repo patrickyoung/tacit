@@ -345,6 +345,14 @@ fn main() {
                 ("dropping", |s| *s = ui::State::dropping_demo()),
                 ("knowledge", |s| *s = ui::State::knowledge_demo()),
                 ("room", |s| *s = ui::State::room_demo()),
+                ("plan", |s| *s = ui::State::plan_demo()),
+                ("planned", |s| *s = ui::State::planned_demo()),
+                ("plan-tasks", |s| *s = ui::State::plan_view_demo("Tasks")),
+                ("plan-timeline", |s| {
+                    *s = ui::State::plan_view_demo("Timeline")
+                }),
+                ("plan-directed", |s| *s = ui::State::directed_demo()),
+                ("process", |s| *s = ui::State::process_demo()),
                 ("answer", |s| *s = ui::State::answer_demo()),
                 ("file", |s| *s = ui::State::file_demo()),
                 ("art-draw", |s| *s = ui::State::art_demo()),

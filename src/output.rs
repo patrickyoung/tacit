@@ -1,0 +1,742 @@
+//! Outputs: what a view draws and what an export prints. An output is code, written once
+//! for a layout family and shared by every expert. An expert only names what of its
+//! vocabulary fills one ([`crate::expert::Family`]).
+//!
+//! Each is a pure function of the artifact. No model is asked and nothing is changed. Any
+//! valid structure is drawn, whatever method made it: what cannot be placed, such as a task
+//! with no date, a date that cannot be read or a step that nothing is linked to, is listed
+//! apart with the reason. Which view is showing is the app's state, not content.
+//!
+//! The app draws what these return (`ui::artifact`). The exports follow the families:
+//! Markdown prints the tree, CSV prints a table.
+use crate::artifact::{Artifact, Link, Node};
+use crate::expert::{Expert, Family, View, day};
+use crate::knowledge::Library;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A definition's name as a reader meets it: "depends_on" reads "depends on".
+pub fn words(name: &str) -> String {
+    name.replace('_', " ")
+}
+/// The same, opening a line: "Depends on".
+pub fn titled(name: &str) -> String {
+    let name = words(name);
+    let mut letters = name.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => name,
+    }
+}
+
+/// The nodes of some kinds, in reading order.
+fn listed<'a>(artifact: &'a Artifact, kinds: &[&str]) -> Vec<&'a Node> {
+    let read = artifact.outline().into_iter().map(|(_, node)| node);
+    read.filter(|node| kinds.contains(&node.kind.as_str()))
+        .collect()
+}
+fn under<'a>(artifact: &'a Artifact, node: &Node) -> Option<&'a Node> {
+    node.parent.as_deref().and_then(|id| artifact.node(id))
+}
+/// What heads the columns that name a row: its kind too, where the rows are of several.
+fn naming(kinds: &[&str]) -> Vec<String> {
+    match kinds {
+        [only] => vec![titled(only), "Under".into()],
+        _ => vec!["Kind".into(), "Item".into(), "Under".into()],
+    }
+}
+/// A row's name in those columns.
+fn named(kinds: &[&str], node: &Node, under: Option<&Node>) -> Vec<String> {
+    let under = under.map_or(String::new(), |under| under.label.clone());
+    match kinds {
+        [_] => vec![node.label.clone(), under],
+        _ => vec![titled(&node.kind), node.label.clone(), under],
+    }
+}
+
+/// A table: a row for each node of some kinds, an attribute to a column.
+pub struct Table<'a> {
+    /// The kinds its rows are of. With more than one, a row says which it is.
+    pub kinds: &'a [&'a str],
+    /// The attributes its columns hold.
+    pub columns: &'a [&'a str],
+    /// In reading order.
+    pub rows: Vec<Row<'a>>,
+}
+pub struct Row<'a> {
+    pub node: &'a Node,
+    /// What it sits under.
+    pub under: Option<&'a Node>,
+    /// What it holds in each column, as it is written.
+    pub values: Vec<Option<&'a str>>,
+}
+pub fn table<'a>(
+    artifact: &'a Artifact,
+    kinds: &'a [&'a str],
+    columns: &'a [&'a str],
+) -> Table<'a> {
+    let row = |node: &'a Node| Row {
+        node,
+        under: under(artifact, node),
+        values: columns
+            .iter()
+            .map(|name| node.attrs.get(*name).map(String::as_str))
+            .collect(),
+    };
+    Table {
+        kinds,
+        columns,
+        rows: listed(artifact, kinds).into_iter().map(row).collect(),
+    }
+}
+impl Table<'_> {
+    /// What heads each column where the table is printed.
+    pub fn heads(&self) -> Vec<String> {
+        let mut heads = naming(self.kinds);
+        heads.extend(self.columns.iter().map(|name| titled(name)));
+        heads
+    }
+    /// Its rows as they are printed, a field for each head.
+    pub fn lines(&self) -> Vec<Vec<String>> {
+        let line = |row: &Row| {
+            let mut line = named(self.kinds, row.node, row.under);
+            let values = row.values.iter();
+            line.extend(values.map(|value| value.unwrap_or_default().to_owned()));
+            line
+        };
+        self.rows.iter().map(line).collect()
+    }
+}
+
+/// A timeline: the nodes of some kinds on an axis of days, and the links of one kind between
+/// them as arrows.
+pub struct Timeline<'a> {
+    pub kinds: &'a [&'a str],
+    /// The attributes that hold a row's first and last day.
+    pub start: &'a str,
+    pub end: &'a str,
+    /// The kind of link drawn as an arrow.
+    pub link: &'a str,
+    /// Every node of those kinds in reading order, on the axis or apart from it.
+    pub rows: Vec<Dated<'a>>,
+    /// The links it draws: both ends are on the axis.
+    pub arrows: Vec<Arrow>,
+    /// The links of a row that it cannot draw, because an end is not on the axis.
+    pub loose: Vec<&'a Link>,
+}
+pub struct Dated<'a> {
+    pub node: &'a Node,
+    pub place: Place<'a>,
+}
+/// Where a row is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place<'a> {
+    /// From its first day through its last.
+    Bar(i64, i64),
+    /// On the one day it names, and the attribute that names it.
+    Mark(i64, &'a str),
+    /// Not on the axis, and why.
+    Apart(String),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrow {
+    /// The row that is waited for and the row that waits, as `rows` numbers them.
+    pub from: usize,
+    pub to: usize,
+    /// The row that waits begins before the one it waits for is over.
+    pub early: bool,
+}
+impl Place<'_> {
+    /// Its first and last day on the axis.
+    pub fn days(&self) -> Option<(i64, i64)> {
+        match self {
+            Self::Bar(first, last) => Some((*first, *last)),
+            Self::Mark(day, _) => Some((*day, *day)),
+            Self::Apart(_) => None,
+        }
+    }
+}
+/// Where a node's days put it.
+fn place<'a>(node: &Node, start: &'a str, end: &'a str) -> Place<'a> {
+    let read = |name: &str| {
+        let value = node.attrs.get(name);
+        value.map(|value| day::of(value).ok_or(value))
+    };
+    let unread =
+        |name: &str, value: &str| Place::Apart(format!("{} “{value}” is not a day", words(name)));
+    match (read(start), read(end)) {
+        (Some(Err(value)), _) => unread(start, value),
+        (_, Some(Err(value))) => unread(end, value),
+        (Some(Ok(first)), Some(Ok(last))) if first > last => Place::Apart(format!(
+            "{} {} is after {} {}",
+            words(start),
+            day::short(first, None),
+            words(end),
+            day::short(last, None)
+        )),
+        (Some(Ok(first)), Some(Ok(last))) => Place::Bar(first, last),
+        (Some(Ok(day)), None) => Place::Mark(day, start),
+        (None, Some(Ok(day))) => Place::Mark(day, end),
+        (None, None) => Place::Apart("No dates".into()),
+    }
+}
+/// A link of the kind drawn runs from the node that waits to the one it waits for, and its
+/// arrow points the way time does: from what is waited for to what waits.
+pub fn timeline<'a>(
+    artifact: &'a Artifact,
+    kinds: &'a [&'a str],
+    start: &'a str,
+    end: &'a str,
+    link: &'a str,
+) -> Timeline<'a> {
+    let dated = |node: &'a Node| Dated {
+        node,
+        place: place(node, start, end),
+    };
+    let rows: Vec<Dated> = listed(artifact, kinds).into_iter().map(dated).collect();
+    let at: BTreeMap<&str, usize> = rows
+        .iter()
+        .map(|row| row.node.id.as_str())
+        .zip(0..)
+        .collect();
+    let (mut arrows, mut loose) = (vec![], vec![]);
+    for link in artifact.links.iter().filter(|each| each.kind == link) {
+        let row = |id: &String| at.get(id.as_str()).copied();
+        let (waits, waited) = (row(&link.from), row(&link.to));
+        // A link between two nodes that are no rows here is not this view's to show.
+        if waits.is_none() && waited.is_none() {
+            continue;
+        }
+        let days = |row: Option<usize>| row.and_then(|row| Some((row, rows[row].place.days()?)));
+        match (days(waits), days(waited)) {
+            (Some((to, (begins, _))), Some((from, (_, over)))) => arrows.push(Arrow {
+                from,
+                to,
+                early: begins < over,
+            }),
+            _ => loose.push(link),
+        }
+    }
+    Timeline {
+        kinds,
+        start,
+        end,
+        link,
+        rows,
+        arrows,
+        loose,
+    }
+}
+impl Timeline<'_> {
+    /// The first and the last day anything is placed on.
+    pub fn span(&self) -> Option<(i64, i64)> {
+        let days = self.rows.iter().filter_map(|row| row.place.days());
+        days.reduce(|(first, last), (from, to)| (first.min(from), last.max(to)))
+    }
+    /// What heads each column where the timeline is printed.
+    pub fn heads(&self) -> Vec<String> {
+        let mut heads = naming(self.kinds);
+        heads.extend([self.start, self.end, self.link].map(titled));
+        heads
+    }
+    /// Its rows as they are printed, placed or not: the days as they are written, and what
+    /// each row is linked to.
+    pub fn lines(&self, artifact: &Artifact) -> Vec<Vec<String>> {
+        let line = |row: &Dated| {
+            let node = row.node;
+            let held = |name: &str| node.attrs.get(name).cloned().unwrap_or_default();
+            let links = artifact.links.iter();
+            let linked = links.filter(|link| link.kind == self.link && link.from == node.id);
+            let linked: Vec<&str> = linked
+                .map(|link| artifact.node(&link.to).map_or(&link.to, |to| &to.label))
+                .map(String::as_str)
+                .collect();
+            let mut line = named(self.kinds, node, under(artifact, node));
+            line.extend([held(self.start), held(self.end), linked.join("; ")]);
+            line
+        };
+        self.rows.iter().map(line).collect()
+    }
+}
+
+/// A line across the axis: the day it stands at the start of, and how it reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tick {
+    pub day: i64,
+    pub label: String,
+}
+/// The lines of an axis that runs from one day through another: days, weeks, months,
+/// quarters or years, the finest of them that gives at most `most` lines. A week begins on
+/// its Monday.
+pub fn ticks(first: i64, last: i64, most: usize) -> Vec<Tick> {
+    if last < first || most == 0 {
+        return vec![];
+    }
+    let most = most as i64;
+    let dated = |day: i64| Tick {
+        day,
+        label: day::short(day, Some(day::date(day).0)),
+    };
+    if last - first < most {
+        return (first..=last).map(dated).collect();
+    }
+    // An axis shorter than a week may hold no Monday. It is named by its first day.
+    let lone = || vec![dated(first)];
+    let monday = first + (4 - first).rem_euclid(7);
+    if (last - monday).div_euclid(7) < most {
+        let weeks: Vec<Tick> = (monday..=last).step_by(7).map(dated).collect();
+        return if weeks.is_empty() { lone() } else { weeks };
+    }
+    // Months are counted from the year 0, so every step stands on a January.
+    let count = |day: i64| {
+        let (year, month, _) = day::date(day);
+        year * 12 + month - 1
+    };
+    let begins = |month: i64| day::first(month.div_euclid(12), month.rem_euclid(12) + 1);
+    let (from, to) = (count(first), count(last));
+    let from = from + i64::from(begins(from) < first);
+    let years = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000];
+    let steps = [1, 3].into_iter().chain(years.map(|years| years * 12));
+    for step in steps {
+        let from = from + (-from).rem_euclid(step);
+        if from > to {
+            return lone();
+        }
+        if (to - from) / step >= most {
+            continue;
+        }
+        let tick = |month: i64| {
+            let (year, name) = (month.div_euclid(12), day::month(month.rem_euclid(12) + 1));
+            let label = match step {
+                12.. => format!("{year}"),
+                // The year is said where the axis begins and where a year does.
+                _ if month == from || month.rem_euclid(12) == 0 => format!("{name} {year}"),
+                _ => name.to_owned(),
+            };
+            Tick {
+                day: begins(month),
+                label,
+            }
+        };
+        return (from..=to).step_by(step as usize).map(tick).collect();
+    }
+    lone()
+}
+
+/// A graph: the nodes of some kinds as boxes in ranks, and the links of one kind between them
+/// as arrows. An arrow runs down from a box to what follows it, and one that closes a loop
+/// runs back up.
+pub struct Graph<'a> {
+    pub kinds: &'a [&'a str],
+    /// The kind of link drawn as an arrow.
+    pub link: &'a str,
+    /// Every node of those kinds that an arrow touches, in reading order.
+    pub boxes: Vec<Boxed<'a>>,
+    /// The links it draws: both ends are boxes.
+    pub arrows: Vec<Flow<'a>>,
+    /// How many places each rank holds from the top down: its boxes, and the arrows that pass
+    /// through it on their way further down.
+    pub ranks: Vec<usize>,
+    /// The nodes of those kinds that no such link joins to another.
+    pub apart: Vec<&'a Node>,
+    /// The links of a box that it cannot draw, because the other end is not one.
+    pub loose: Vec<&'a Link>,
+}
+pub struct Boxed<'a> {
+    pub node: &'a Node,
+    /// The rank it stands in, and its place in that rank from the left.
+    pub rank: usize,
+    pub slot: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flow<'a> {
+    /// The box it leaves and the box it leads to, as `boxes` numbers them.
+    pub from: usize,
+    pub to: usize,
+    /// What the link says of itself: at a fork, the answer it is the way on for.
+    pub label: &'a str,
+    /// Its place in each rank it passes on the way down. One that runs back passes none.
+    pub through: Vec<usize>,
+    /// It leads back up, to a box the way down has already passed.
+    pub back: bool,
+}
+/// A link of the kind drawn runs from a node to what follows it. A box stands one rank below
+/// the lowest box that leads to it, so every arrow runs down, but for the one that closes a
+/// loop. Within a rank, a box stands under what leads to it. Of those that tie for a place,
+/// one at the end of an arrow back stands last, on the side that arrow runs round.
+pub fn graph<'a>(artifact: &'a Artifact, kinds: &'a [&'a str], link: &'a str) -> Graph<'a> {
+    let nodes = listed(artifact, kinds);
+    let at: BTreeMap<&str, usize> = nodes.iter().map(|node| node.id.as_str()).zip(0..).collect();
+    let (mut edges, mut loose) = (vec![], vec![]);
+    for link in artifact.links.iter().filter(|each| each.kind == link) {
+        let node = |id: &String| at.get(id.as_str()).copied();
+        match (node(&link.from), node(&link.to)) {
+            (Some(from), Some(to)) => edges.push((from, to, link)),
+            // A link between two nodes that are no boxes here is not this view's to show.
+            (None, None) => {}
+            _ => loose.push(link),
+        }
+    }
+    let count = nodes.len();
+    let (mut out, mut led) = (vec![vec![]; count], vec![false; count]);
+    for (edge, (from, to, _)) in edges.iter().enumerate() {
+        out[*from].push(edge);
+        led[*to] = true;
+    }
+    let joined = |at: &usize| led[*at] || !out[*at].is_empty();
+
+    // The way down is walked from each box nothing leads to, then from whatever is left. A
+    // link to a box the walk is still within closes a loop: that arrow runs back.
+    let (mut seen, mut done) = (vec![false; count], vec![false; count]);
+    let (mut back, mut walked) = (vec![false; edges.len()], vec![]);
+    let begun = (0..count).filter(|at| !led[*at]);
+    for start in begun.chain(0..count).filter(joined) {
+        if std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        let mut walk = vec![(start, 0)];
+        while let Some((at, next)) = walk.last_mut() {
+            let at = *at;
+            let Some(&edge) = out[at].get(*next) else {
+                done[at] = true;
+                walked.push(at);
+                walk.pop();
+                continue;
+            };
+            *next += 1;
+            let to = edges[edge].1;
+            match seen[to] {
+                true => back[edge] = !done[to],
+                false => {
+                    seen[to] = true;
+                    walk.push((to, 0));
+                }
+            }
+        }
+    }
+    // Last walked, first placed: every box that leads down to another is placed before it.
+    let mut rank = vec![0; count];
+    for &at in walked.iter().rev() {
+        for &edge in out[at].iter().filter(|edge| !back[**edge]) {
+            let to = edges[edge].1;
+            rank[to] = rank[to].max(rank[at] + 1);
+        }
+    }
+
+    // Rank by rank, each box and each arrow passing through takes its place by the mean place
+    // of what leads to it from the rank above, and keeps reading order where that is the same.
+    // But a box at either end of an arrow back stands last of those it ties with, after any
+    // arrow that passes: an arrow back runs round the far side, and from a box that stands
+    // there it crosses no arrow of the others.
+    let turning = |edge: usize| back[edge].then_some([edges[edge].0, edges[edge].1]);
+    let turns: BTreeSet<usize> = (0..edges.len()).filter_map(turning).flatten().collect();
+    let (mut slot, mut through) = (vec![0; count], vec![vec![]; edges.len()]);
+    let mut ranks = vec![];
+    let ranked = (0..count).filter(joined).map(|at| rank[at] + 1);
+    for level in 0..ranked.max().unwrap_or(0) {
+        // An arrow's place in the rank above: the box it leaves, or its own place there.
+        let above = |edge: usize| match rank[edges[edge].0] + 1 == level {
+            true => slot[edges[edge].0],
+            false => through[edge][level - rank[edges[edge].0] - 2],
+        };
+        let down = || (0..edges.len()).filter(|edge| !back[*edge]);
+        let boxes = (0..count).filter(|at| joined(at) && rank[*at] == level);
+        let boxes = boxes.map(|at| {
+            let into: Vec<usize> = down().filter(|edge| edges[*edge].1 == at).collect();
+            let places: usize = into.iter().map(|edge| above(*edge)).sum();
+            (places, into.len(), Some(at), 0, turns.contains(&at))
+        });
+        let passes = |edge: &usize| {
+            let (from, to, _) = edges[*edge];
+            rank[from] < level && level < rank[to]
+        };
+        let passing = down().filter(passes);
+        let passing = passing.map(|edge| (above(edge), 1, None, edge, false));
+        let mut places: Vec<_> = boxes.chain(passing).collect();
+        places.sort_by(|a, b| (a.0 * b.1).cmp(&(b.0 * a.1)).then(a.4.cmp(&b.4)));
+        for (place, (_, _, boxed, edge, _)) in places.iter().enumerate() {
+            match boxed {
+                Some(at) => slot[*at] = place,
+                None => through[*edge].push(place),
+            }
+        }
+        ranks.push(places.len());
+    }
+
+    let mut number = vec![0; count];
+    let (mut boxes, mut apart) = (vec![], vec![]);
+    for (at, node) in nodes.into_iter().enumerate() {
+        if !joined(&at) {
+            apart.push(node);
+            continue;
+        }
+        number[at] = boxes.len();
+        boxes.push(Boxed {
+            node,
+            rank: rank[at],
+            slot: slot[at],
+        });
+    }
+    let flows = edges.iter().zip(through).zip(back);
+    let arrows = flows.map(|(((from, to, link), through), back)| Flow {
+        from: number[*from],
+        to: number[*to],
+        label: link.label.as_str(),
+        through,
+        back,
+    });
+    Graph {
+        kinds,
+        link,
+        arrows: arrows.collect(),
+        boxes,
+        ranks,
+        apart,
+        loose,
+    }
+}
+impl Graph<'_> {
+    /// What heads each column where the graph is printed.
+    pub fn heads(&self) -> Vec<String> {
+        let mut heads = naming(self.kinds);
+        heads.push(titled(self.link));
+        heads
+    }
+    /// Every node of its kinds as it is printed, joined or not: what each leads to, and at a
+    /// fork the answer that leads there.
+    pub fn lines(&self, artifact: &Artifact) -> Vec<Vec<String>> {
+        let line = |node: &Node| {
+            let links = artifact.links.iter();
+            let linked = links.filter(|link| link.kind == self.link && link.from == node.id);
+            let leads = |link: &Link| {
+                let to = artifact.node(&link.to).map_or(&link.to, |to| &to.label);
+                match link.label.is_empty() {
+                    true => to.clone(),
+                    false => format!("{to} ({})", link.label),
+                }
+            };
+            let linked: Vec<String> = linked.map(leads).collect();
+            let mut line = named(self.kinds, node, under(artifact, node));
+            line.push(linked.join("; "));
+            line
+        };
+        let nodes = listed(artifact, self.kinds);
+        nodes.into_iter().map(line).collect()
+    }
+}
+
+/// Text as Markdown shows it unchanged: what it would read as markup is escaped.
+fn plain(text: &str) -> String {
+    let letters: Vec<char> = text.chars().collect();
+    let mut plain = String::with_capacity(text.len() + 8);
+    for (at, &letter) in letters.iter().enumerate() {
+        let word = |at: Option<usize>| {
+            let letter = at.and_then(|at| letters.get(at));
+            letter.is_some_and(|letter| letter.is_alphanumeric())
+        };
+        let marks = match letter {
+            '\\' | '`' | '*' | '[' | ']' | '<' | '~' => true,
+            // Inside a word an underscore is only itself.
+            '_' => !(word(at.checked_sub(1)) && word(Some(at + 1))),
+            // "&amp;" would be read as the character it names.
+            '&' => {
+                let name = |letter: &&char| letter.is_ascii_alphanumeric() || **letter == '#';
+                let rest = &letters[at + 1..];
+                let named = rest.iter().take_while(name).count();
+                named > 0 && rest.get(named) == Some(&';')
+            }
+            _ => false,
+        };
+        if marks {
+            plain.push('\\');
+        }
+        plain.push(letter);
+    }
+    plain
+}
+/// The same where a line or a list item begins, where more is read as markup: a heading, a
+/// list, a quote, a rule, a table.
+fn opening(text: &str) -> String {
+    let text = plain(text);
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 && matches!(text.as_bytes().get(digits), Some(b'.' | b')')) {
+        return format!("{}\\{}", &text[..digits], &text[digits..]);
+    }
+    let ruled = text.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
+    match text.starts_with(['#', '>', '-', '+', '=']) || (ruled && !text.is_empty()) {
+        true => format!("\\{text}"),
+        false => text,
+    }
+}
+/// A heading. One that ended in number signs would be shown without them.
+fn headed(marks: &str, text: &str) -> String {
+    let mut text = plain(text);
+    if text.ends_with('#') {
+        text.insert(text.len() - 1, '\\');
+    }
+    format!("{marks} {text}")
+}
+/// One node on a line: its kind, what it says, what it holds, what it is linked to and the
+/// notes of the user's it follows.
+fn entry(expert: &Expert, artifact: &Artifact, node: &Node, notes: Option<&Library>) -> String {
+    let kind = expert.kind(&node.kind);
+    let mut facts = vec![format!(
+        "**{}:** {}",
+        titled(&node.kind),
+        plain(&node.label)
+    )];
+    let listed = kind.map_or(&[][..], |kind| kind.attrs);
+    let held = listed
+        .iter()
+        .filter_map(|attr| node.attrs.get_key_value(attr.name));
+    // A journal may hold what this method never named. It is printed as it is written.
+    let unnamed = |(name, _): &(&String, &String)| !listed.iter().any(|attr| attr.name == *name);
+    for (name, value) in held.chain(node.attrs.iter().filter(unnamed)) {
+        facts.push(format!("{} {}", words(name), plain(value)));
+    }
+    for link in artifact.links.iter().filter(|link| link.from == node.id) {
+        let to = artifact.node(&link.to).map_or(&link.to, |to| &to.label);
+        let mut fact = format!("{} {}", words(&link.kind), plain(to));
+        if !link.label.is_empty() {
+            fact = format!("{fact} ({})", plain(&link.label));
+        }
+        facts.push(fact);
+    }
+    // A note is named as the user filed it, by its title; one they no longer keep is not named.
+    let title = |id: &String| Some(format!("“{}”", plain(&notes?.get(id)?.title)));
+    let named: Vec<String> = node.follows.iter().filter_map(title).collect();
+    if !named.is_empty() {
+        facts.push(format!("*follows {}*", named.join(", ")));
+    } else if !node.follows.is_empty() {
+        facts.push("*follows a note*".into());
+    } else if node.cites.is_empty() && node.kept.is_empty() && kind.is_none_or(|kind| kind.cites) {
+        // Nobody said it: the expert put it there, unless the user has since made it theirs.
+        facts.push("*assumed*".into());
+    }
+    facts.join(" · ")
+}
+/// The artifact as a Markdown document: its title, what is still asked, and the tree as a
+/// nested list under the name `tree`. The words a node rests on are not printed: the file
+/// carries what was made, not the conversation. A note it follows is named, from `notes`, the
+/// user's knowledge base: that is where the work's shape came from.
+pub fn markdown(
+    expert: &Expert,
+    artifact: &Artifact,
+    tree: &str,
+    notes: Option<&Library>,
+) -> String {
+    let title = match artifact.title.is_empty() {
+        true => expert.name,
+        false => artifact.title.as_str(),
+    };
+    let mut lines = vec![headed("#", title)];
+    let apart = |lines: &mut Vec<String>| {
+        if lines.last().is_some_and(|last| !last.is_empty()) {
+            lines.push(String::new());
+        }
+    };
+    if !artifact.questions.is_empty() {
+        lines.extend([String::new(), headed("##", "Open questions"), String::new()]);
+        for question in &artifact.questions {
+            let about = question.about.iter().filter_map(|id| artifact.node(id));
+            let about: Vec<String> = about.map(|node| plain(&node.label)).collect();
+            lines.push(match about.is_empty() {
+                true => format!("- {}", opening(&question.text)),
+                false => format!("- {} ({})", opening(&question.text), about.join(" · ")),
+            });
+        }
+    }
+    if !artifact.nodes.is_empty() {
+        lines.extend([String::new(), headed("##", tree), String::new()]);
+    }
+    for (depth, node) in artifact.outline() {
+        let indent = "  ".repeat(depth);
+        lines.push(format!(
+            "{indent}- {}",
+            entry(expert, artifact, node, notes)
+        ));
+        if node.body.trim().is_empty() {
+            continue;
+        }
+        // Its text is a paragraph of its own under it, a line to a line.
+        apart(&mut lines);
+        for line in node.body.lines().map(str::trim) {
+            match line.is_empty() {
+                true => apart(&mut lines),
+                false => lines.push(format!("{indent}  {}", opening(line))),
+            }
+        }
+        apart(&mut lines);
+    }
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Rows as comma-separated text, as RFC 4180 has it: a field that holds a comma, a quote or
+/// a line break is quoted, a quote in it is doubled, and a line ends with a carriage return
+/// and a line feed.
+pub fn csv(heads: &[String], lines: &[Vec<String>]) -> String {
+    let field = |text: &String| match text.contains([',', '"', '\n', '\r']) {
+        true => format!("\"{}\"", text.replace('"', "\"\"")),
+        false => text.clone(),
+    };
+    let line = |fields: &[String]| {
+        let fields: Vec<String> = fields.iter().map(field).collect();
+        fields.join(",") + "\r\n"
+    };
+    let lines = lines.iter().map(Vec::as_slice);
+    std::iter::once(heads).chain(lines).map(line).collect()
+}
+
+/// What a view is saved as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Markdown,
+    Csv,
+}
+impl Format {
+    /// Markdown prints the tree, CSV prints a table.
+    pub fn of(family: &Family) -> Self {
+        match family {
+            Family::Outline => Self::Markdown,
+            Family::Table { .. } | Family::Timeline { .. } | Family::Graph { .. } => Self::Csv,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Markdown => "Markdown",
+            Self::Csv => "CSV",
+        }
+    }
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Markdown => "md",
+            Self::Csv => "csv",
+        }
+    }
+}
+/// One view of an artifact as the text it is saved as. `notes` is the user's knowledge base,
+/// for naming a note the artifact follows.
+pub fn print(expert: &Expert, artifact: &Artifact, view: &View, notes: Option<&Library>) -> String {
+    match &view.family {
+        Family::Outline => markdown(expert, artifact, view.name, notes),
+        Family::Table { rows, columns } => {
+            let table = table(artifact, rows, columns);
+            csv(&table.heads(), &table.lines())
+        }
+        Family::Timeline {
+            rows,
+            start,
+            end,
+            arrows,
+        } => {
+            let timeline = timeline(artifact, rows, start, end, arrows);
+            csv(&timeline.heads(), &timeline.lines(artifact))
+        }
+        Family::Graph { boxes, arrows } => {
+            let graph = graph(artifact, boxes, arrows);
+            csv(&graph.heads(), &graph.lines(artifact))
+        }
+    }
+}

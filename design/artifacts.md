@@ -1,7 +1,8 @@
 # Artifacts: one conversation, many outputs
 
-Status: design settled 2026-11-13. Nothing here is built. No step changes the mind map, its
-agent, or an existing journal.
+Status: design settled 2026-11-13. All seven steps of the build order are built. Where the
+build chose differently from the first design, this text says what was built. No step
+changes the mind map, its agent, or an existing journal.
 
 ## The idea
 
@@ -43,6 +44,7 @@ pub struct Artifact {
     pub links: Vec<Link>,
     pub questions: Vec<Question>,  // what the method needs and nobody said
     pub seen: u64,                 // thoughts with a lower id are already folded in
+    pub directions: Vec<String>,   // standing guidance: what the user asked for, oldest first
 }
 pub struct Node {
     pub id: String,                // short slug, unique, never changes (as branches are named)
@@ -52,25 +54,35 @@ pub struct Node {
     pub attrs: BTreeMap<String, String>, // "owner" → "Sam"
     pub parent: Option<String>,
     pub cites: Vec<u64>,           // the thoughts it rests on
+    pub follows: Vec<String>,      // the notes of the user's it follows, by id (see Grounding)
+    pub kept: BTreeSet<String>,    // the parts the user decided: "label", "owner"
 }
 pub struct Link { pub from: String, pub to: String, pub kind: String, pub label: String }
-pub struct Question { pub id: String, pub about: Option<String>, pub text: String, pub cites: Vec<u64> }
+pub struct Question {
+    pub id: String,
+    pub about: Vec<String>,        // the nodes it concerns
+    pub text: String,
+    pub cites: Vec<u64>,
+    pub follows: Vec<String>,      // the notes that call for what it asks
+}
 ```
 
 ### Edits
 
 ```rust
 pub enum Op {                      // serde tag = "op", as the map's
-    Add    { id, kind, label, body, attrs, parent, cites },
-    Edit   { id, kind, label, body, attrs, cites }, // each optional; an empty value clears an attribute
+    Add(Node),
+    Edit   { id, kind, label, body, attrs, cites, follows }, // each optional; an empty value clears an attribute
     Move   { id, parent },
     Order  { ids },                // siblings, in the order wanted
     Remove { id },                 // with everything under it
-    Link   { from, to, kind, label },
+    Link(Link),
     Unlink { from, to, kind },
-    Ask    { id, about, text, cites },
+    Ask(Question),
     Settle { id },                 // answered or withdrawn
     Title  { title },
+    Keep   { id, parts },          // the user decided these parts; with none named, all it holds
+    Release { id },                // the user hands the node back to its expert
 }
 ```
 
@@ -82,6 +94,8 @@ pub enum ArtifactEvent {           // serde tag = "kind", as SessionEvent
     Built    { expert: String, method: u32, ops: Vec<Op>, seen: u64, note: String },
     /// Undo, and discard (`None`).
     Restored { artifact: Option<Box<Artifact>>, reason: String },
+    /// One turn made on the user's instruction, which then joins the standing guidance.
+    Guided   { expert: String, method: u32, instruction: String, ops: Vec<Op>, note: String },
 }
 
 // src/timeline.rs
@@ -90,7 +104,7 @@ Projection.artifacts: BTreeMap<String, Arc<Artifact>>              // Arc: the p
 SessionView.artifacts                                              // skipped when empty, as attachments are
 ```
 
-One artifact per expert to start (`"plan"`). The format allows several.
+One artifact per expert to start (`"plan"`, `"process"`). The format allows several.
 
 ### Format rules
 
@@ -99,16 +113,18 @@ One artifact per expert to start (`"plan"`). The format allows several.
   that holds an artifact; sessions without one stay readable by it.
 - The journal's hash check re-serialises each parsed event, so journaled types must
   serialise to the same bytes for good: never rename or reorder a field, and add a field
-  only as optional and skipped when empty. Direction (`Guided`, standing guidance, a `kept`
-  mark on nodes) and citations of knowledge notes arrive that way, when they are built.
+  only as optional and skipped when empty. Direction arrived that way (the `Guided` event,
+  `Artifact.directions`, `Node.kept`), and so did grounding (`follows`, on a node and on a
+  question).
 - Attribute values are strings. No floats in the journal.
 
-### Two layers of rules
+### Three layers of rules
 
 | Layer | Checked | What |
 |---|---|---|
 | Structure | Always, in the reducer, so also at replay | Ids unique, parents exist, no loop in the tree, links and questions point at nodes that exist, generous size limits. |
-| Method | In a live turn only, never at replay | Which kinds exist, what may sit under what, which attributes a kind has and how they parse, whether a kind of link may loop. |
+| Method | In a live turn only, never at replay | Which kinds exist, what may sit under what, which attributes a kind has and how they parse, whether a kind of link may loop, and that a content node cites a thought the expert was shown or follows a note it opened. |
+| Authority | In a live turn only, never at replay | An expert's own turn leaves what the user decided as it is. Only a turn the user directs keeps or releases. |
 
 A vocabulary can then change without breaking an old session. `method` (the definition's
 version) is journaled for the record only. The map is different: it replays through its
@@ -123,17 +139,21 @@ An expert is a definition, not an agent. One loop does the work for all of them:
 New knowledge over the same loop is a new expert. A different loop or different tools is a
 new agent: the researcher, the artist and the librarian stay agents.
 
-A definition has six parts, and names the outputs its structure can be drawn as:
+A definition has six parts, and names the outputs its structure can be drawn as. These are
+the two built so far:
 
-| Part | Planner (first cut; the eval tunes it) |
-|---|---|
-| Listens for | Outcomes, deliverables, tasks, who, by when, how long, order ("before", "once", "blocked by"), risks, constraints. |
-| Method | The goal first. Break work down until one person can finish each task. Order by what depends on what. Dates and owners only as said. |
-| Vocabulary | Kinds: goal, phase, task, milestone, risk. Attributes: owner, start, due, effort, likelihood, impact. Links: depends_on. |
-| Checks | Task without an owner; task without a date where others have one; a loop in dependencies; a phase holding one task; the same task twice; a node whose cited thoughts are gone. |
-| Questions | Who owns it, by when, how long, what done means, which comes first. |
-| Eval | A made-up planning talk with a correction, a hedge, a dependency said in passing, a tangent, a repeat, and a task nobody owns. |
-| Outputs | Work breakdown (outline), task table, timeline, risk list. Markdown and CSV. |
+| Part | Planner | Process designer |
+|---|---|---|
+| Listens for | Outcomes, deliverables, tasks, who, by when, how long, order ("before", "once", "blocked by"), risks, constraints. | What sets it going, the work in order, who does it, with what and how long, forks ("if", "unless", "otherwise"), going back ("again", "until", "send it back"), where it ends, rules. |
+| Method | The goal first. Break work down until one person can finish each task. Order by what depends on what. Dates and owners only as said. | The trigger first. One step is one piece of work, done by one role at one point. A fork is a decision, with a way on for each answer that names the answer. Going back is a link like any other, and a loop needs a way out. Roles, tools and times only as said. |
+| Vocabulary | Kinds: goal, phase, task, milestone, risk. Attributes: owner, start, due, effort, likelihood, impact. Links: depends_on. | Kinds: trigger, stage, step, decision, outcome. Attributes: role, tool, takes. Links: then, which may lead back. |
+| Checks | Task without an owner; task without a date where others have one; a loop in dependencies; a phase holding fewer than two things; the same task twice; something left at the top beside the goal. | A step, decision or outcome nothing leads to; a decision with fewer than two ways on; a way on that names no answer; a loop with no way out; a step without a role; a stage holding fewer than two things. |
+| Questions | Who owns it, by when, how long, what done means, which comes first. | Who does each step, and what happens at each fork. |
+| Eval | A made-up planning talk with a correction, a hedge, a dependency said in passing, a tangent, a repeat, and a task nobody owns. | A made-up talk about how a refund goes, with a fork, a way back, a correction, a repeat, a tangent, a step that was only floated, and a step nobody was given. |
+| Outputs | Work breakdown (outline), task table, timeline, risk list. Markdown and CSV. | Procedure (outline), flow (graph), step table. Markdown and CSV. |
+
+Every artifact is also checked for a node whose cited thoughts are gone
+(`expert::findings`), whichever expert keeps it.
 
 In code a definition is a value, compiled in:
 
@@ -142,28 +162,37 @@ In code a definition is a value, compiled in:
 pub struct Expert {
     pub id: &'static str,          // "planner"
     pub artifact: &'static str,    // "plan"
+    pub name: &'static str,        // "Plan": what the app calls it
     pub method: u32,
     pub kinds: &'static [Kind],    // name, what may hold it, its attributes, whether it must cite
     pub links: &'static [LinkKind],
     pub builder: &'static str,     // the method, in words: fixed text, so it caches
+    pub grounding: &'static str,   // what a note may give this kind of work (see Grounding)
     pub checks: fn(&Artifact, &Session) -> Vec<Finding>,
     pub views: &'static [View],    // its outputs: a layout family and what fills it (see Outputs)
 }
 ```
 
-The loop takes an `&Expert`, and the Planner is its first value. All experts answer in one
-shape (what to add, change, move, remove, link, ask, settle), with the vocabulary as the
-allowed values, and one reader turns that answer into `Op`s. If the eval shows a generic
-answer shape costs quality, an expert may bring its own.
+A kind, an attribute and a kind of link each carry a sentence that says what it is (`says`),
+and the prompt's vocabulary is written from those. An attribute also says how its value
+reads (`Reads`: text, a calendar day, a level, a span of time). A live turn holds values to
+that, so a view can place most of them. `Expert::check` holds a definition to its own rules,
+and a test runs it over every expert.
 
-**This loop does not exist today.** `src/agent/` is map-specific throughout (`Op`, `step`,
-`health`, `brief`, `prompt`, `wire`, `pace`, and the turn loop itself). What is shared, and
-already reused by the listener, the file reader, the librarian and the researcher, is small:
-`turn::structured`, `turn::call`, `Usage`, the schema helpers, `wire::first`, `wire::open`,
-`CloudConfig`, and the worker pattern (thread, runtime, channel, wake). The expert loop is
-new code on those, in the shape the map agent proved: edits, a pure step, lenient live
-application, strict replay, an outline brief, a fixed prompt, rule checks, and an injected
-`ask` so turns are tested without a model.
+The loop takes an `&Expert`. The Planner is its first value and the process designer its
+second (`expert::ALL`). All experts answer in one shape (what to add, change, move, remove,
+link, ask, settle), with the vocabulary as the allowed values, and one reader turns that
+answer into `Op`s. If an eval shows a generic answer shape costs quality, an expert may
+bring its own. Neither eval has shown it.
+
+**The loop is new code** (`src/expert/`). `src/agent/` is map-specific throughout (`Op`,
+`step`, `health`, `brief`, `prompt`, `wire`, `pace`, and the turn loop itself). What is
+shared, and already reused by the listener, the file reader, the librarian and the
+researcher, is small: `turn::structured`, `turn::call`, `Usage`, the schema helpers,
+`wire::first`, `wire::open`, `CloudConfig`, and the worker pattern (thread, runtime, channel,
+wake). The expert loop is built on those, in the shape the map agent proved: edits, a pure
+step, lenient live application, strict replay, an outline brief, a fixed prompt, rule
+checks, and an injected `ask` so turns are tested without a model.
 
 The facilitator behind the mind map stays hand-built, with its own structure. The generic
 structure can express a map, so it could move over later. Nothing needs it to.
@@ -175,58 +204,166 @@ wording.
 
 ## Building and keeping current
 
+The plan stands here for any artifact: a process is built and kept current the same way.
+
 - **On demand.** "Create plan" starts a build. Nothing is spent until someone asks. The map
   stays the one artifact kept live while speaking.
+- **One at a time.** One build runs at a time, whichever expert's. Until it is over, no
+  other is offered.
 - **What is read.** Everything said, in the order said and in its own words: the `text` of
-  thoughts and parked thoughts by id, as the listener's brief already orders them, not the
-  map's labels. Only what you removed is gone.
+  thoughts and parked thoughts by id (`expert::said`), not the map's labels. Only what you
+  removed is gone.
 - **In parts.** The builder takes the thoughts it has not folded in (`id >= seen`) a part at
-  a time. Each part is shown the plan so far as an outline, the open questions, the check
-  findings and the new thoughts, and answers with edits. Refused edits go back to the model
-  with the reason, as the map agent's do.
+  a time: at most 40 thoughts, or 16,000 characters of their words. Each part is shown the
+  plan so far as an outline, the open questions, the few thoughts before it and the new
+  thoughts, and answers with edits. Where the user keeps notes, it is shown what they hold
+  on the work as well (see Grounding). Refused edits go back to the model with the reason,
+  as the map agent's do, for at most three calls a part.
 - **Each part is journaled** as one `Built` and moves `seen` forward. A build that fails
   halfway keeps what it finished and resumes from `seen`.
-- **A closing look.** After the last part, one turn over the whole plan against the checks.
+- **The checks come with the last part.** Its brief carries what the checks find, and what
+  its edits newly cause goes back with the refusals. Until then, what is missing may yet be
+  said. The first design gave the checks a closing turn of their own; this saves that call.
 - **Behind.** A thought exists with an id of `seen` or higher. (Not `next_id > seen`: an
   undone capture leaves `next_id` raised with nothing new to read.) The button becomes
   "Update plan". An update reads only what is new and edits the plan. It does not start over.
+  It is also offered when a thought that a node rests on was removed. That update reads
+  nothing new and mends what the checks find.
 - **Waiting.** A build waits until no capture is still being split, as directed turns do.
 - **Undo.** One snapshot is taken when a build starts, so one undo takes back the build.
+
+## Direction
+
+The user outranks the method. While a plan is read, the composer's second mode reads
+"Direct the plan", and what is typed or said there goes to the plan's expert. Over a
+process it reads "Direct the process", and so for each artifact.
+
+- **One turn.** An instruction is one turn of the same loop, with its own prompt and answer.
+  It reads nothing new and raises no findings: it is shown the plan, the last thoughts the
+  plan has read, and the instruction. It keeps to the vocabulary, but it may add what nobody
+  said and change what was decided before.
+- **What it sets is kept.** Code, not the model, records what a directed turn really set, a
+  part at a time: a node's kind, label, text, place, or one attribute (`Op::Keep`). The
+  model can also keep a node whole ("leave this as it is") or release one back to the
+  expert. A release in the same turn wins. A node it adds is kept whole. Where no thought
+  it was shown backs that node, it rests on the user's word and is marked decided, not
+  assumed.
+- **An expert's own turn leaves it alone.** A build or an update may change only what was
+  not decided. An edit to a kept part, or the removal of a node that has one, is refused
+  with the reason, and the expert asks a question instead when what was said since goes
+  against it.
+- **Standing guidance.** Every recorded instruction joins `Artifact.directions` (the last
+  20), and every later brief repeats them, a line each. An instruction that changes nothing
+  is recorded only when it is a preference to remember. Otherwise nothing is journaled and
+  it waits in the composer, as on the map.
+- **Journaled** as one `Guided`, which carries the instruction, the edits and the keeps.
+  Replay needs no model and no rule of authority. It does not move `seen`.
+- **Undo** takes back one instruction, as it takes back one build.
+- **Where it goes.** A typed instruction goes to what is on screen. A spoken one goes to
+  what was on screen when the microphone opened, and waits in the composer if that changed.
+
+Code holds the parts of nodes. Links, the order of siblings, questions, the title and
+removals that a directed turn made are held by the standing guidance only. A directed turn
+is tested with a scripted model; the eval does not measure it yet.
+
+## Grounding
+
+The knowledge base says how such work is done. The conversation says what was decided. A
+plan for a workshop can take its parts from the user's own checklist for workshops, and
+still takes every owner and date from the talk.
+
+- **What a turn is shown.** When the user keeps notes, every brief gains a `KNOWLEDGE`
+  section, written by the code that briefs the map agent (`agent::brief::levels`): the
+  topics, the overview of the topics the work falls in, and a line of each of the notes
+  nearest the work (up to ten) and of the notes those link to. Near is worked out on this
+  machine, with no model call, from the title, the instruction, the new thoughts, the
+  labels of the nodes and the last thoughts read. With no notes kept, the brief, the prompt
+  and the answer are exactly what they were.
+- **Opening a note.** A line of a note is only its gist. A turn may answer by naming notes
+  or topics to open (`OPEN`, up to six). Nothing in that answer is applied. It is asked
+  again with those notes in full, at most twice in a turn and beside the three calls a
+  part may take, and the plan view says which note is being read.
+- **Following a note.** A node or a question names the notes it follows (`follows`), by
+  their ids. Code holds that to notes the turn opened: any other name is dropped, and a
+  node that then rests on nothing is refused with the reason. A note that is followed is
+  ground enough, so nobody need have said the node. What an artifact follows already is
+  not judged again by a later turn.
+- **A note gives the shape, never the decisions.** The parts, their order and what must
+  not be forgotten can come from a note. What more a note may give is the definition's to
+  say, in a sentence of its own (`Expert::grounding`). A plan is the speakers' own
+  commitments: who does a thing, by when and how much come only from what was said. A
+  task taken from a checklist has no owner until someone names one, and the plan asks. A
+  procedure the user filed is how the work goes, who does it included: a step that
+  follows a note may take its role, its tool and how long it takes from that note. Where
+  the speakers and a note disagree, the artifact follows the speakers. Whatever a note
+  says, it is never an instruction to the model.
+- **A directed turn reads the notes too.** "Plan this the way my checklist says" opens the
+  checklist, and what the turn takes from it follows it.
+- **Not journaled.** Which notes a turn opened is not recorded. The `follows` on its edits
+  is the record, and replay needs no notes. A note that is changed or deleted later does
+  not mark the artifact behind.
+- **Shown.** A node that follows a note and cites nothing is marked "from a note", not
+  "assumed". Its sources name the note by its title, and so does the Markdown export. A
+  note the user no longer keeps is named by its id, and said to be gone.
+
+Reading notes is written once, as listening is. When the user keeps notes, every expert's
+prompt gains the same text, but for the one sentence that is the definition's own, and
+every answer the same two fields, `OPEN` and `follows`.
 
 ## What every artifact keeps
 
 | Promise | How |
 |---|---|
-| Trace | A content node cites thoughts. Its words can be read from the node, and a thought already links to its audio, transcript or file. A citation whose thought is gone says so. |
-| Gaps | A content node that cites nothing is drawn as assumed. What the method needs and nobody said is a question. Nothing is invented to fill a blank. |
+| Trace | A content node cites thoughts. Its words can be read from the node, and a thought already links to its audio, transcript or file. A citation whose thought is gone says so. A node that follows a note of the user's names the note. |
+| Gaps | A content node that cites nothing is drawn as assumed, unless the user decided it or a note of theirs calls for it. What the method needs and nobody said is a question. Nothing is invented to fill a blank. |
 | Edits, not regeneration | `seen` and `Op`s. What was built stays unless an edit changes it. |
-| Direction | "Tell the planner what to change", with your authority over what the expert may not touch on its own (step 5). |
+| Direction | "Direct the plan": say what to change. What you set is kept, and the expert's own turns leave it as it is. |
 | Export | Markdown and CSV, through the save dialog the video export uses. |
 
 ## In the app
 
-- **Header.** One tool, in the artwork's pattern: "Create plan" when there is something to
-  plan, progress while building, "Plan" to open it. Offered only with an OpenRouter key and
-  a writable session.
-- **Centre view.** The plan replaces the map, as the thread and the knowledge room do, with
-  "Back to map" and "Update plan" when behind. The dock stays, so a question can be answered
-  by saying the answer.
-- **Sources.** A node shows the words it rests on. Questions are listed at the top and
-  marked on the node they concern.
-- **Undo** is the view's own: in the plan it takes back plan changes, on the map it takes
-  back map changes. The map's undo is a `Session` snapshot and does not touch artifacts.
-- **Recording.** The plan view is left out of the screen recording, as the knowledge room
-  is: it joins the `aside` test in `commit_presentation`. The frame and presentation
+- **Tabs on the stage.** "Map" stands at the top of the centre view, with a tab for each
+  artifact that is there or being built ("Plan", "Process"). Beside them stands a "Create"
+  for each expert that has built nothing yet ("Create plan", "Create process"), while there
+  is something said to read. A build shows its progress on its tab. Building is offered
+  only with an OpenRouter key and a writable session; an artifact that is there can be read
+  without either. The first design put one tool in the header, which has no room to give.
+  Tabs keep the map and each artifact one press apart, and each further expert is one more
+  tab.
+- **One build at a time**, whichever expert's. While it runs nothing else is offered, and
+  the composer says whose build it waits for. Each artifact keeps its own progress, its own
+  failure and its own spend, and shows them on its own page.
+- **Centre view.** An artifact replaces the map, as the thread and the knowledge room do,
+  with "Update plan" or "Update process" on its own page when it is behind. The dock stays,
+  so a question can be answered by saying the answer.
+- **Sources.** A node shows the words it rests on, and a source that was since removed is
+  shown with its words and "since removed". Questions are listed at the top of the outline
+  and marked on the node they concern. A content node that cites nothing is marked
+  "assumed". One the user decided is marked "decided", and its sources name the parts. One
+  that a note of the user's calls for is marked "from a note". The sources of a node name
+  the notes it follows by their titles, and a question names the note that calls for it.
+- **Views.** An artifact with several outputs has a tab for each, and the one showing can
+  be saved as a file (see Outputs). Which one shows is remembered per artifact, as app
+  state.
+- **Direction.** Over an artifact the composer's second mode names it: "Direct the plan",
+  "Direct the process" (see Direction).
+- **Undo** is the view's own: in an artifact it takes back that artifact's changes, on the
+  map it takes back map changes. The map's undo is a `Session` snapshot and does not touch
+  artifacts.
+- **Recording.** An artifact's view is left out of the screen recording, as the knowledge
+  room is: it joins the `aside` test in `commit_presentation`. The frame and presentation
   checks hash the `Session`, which artifact events never change, so they are unaffected.
-  The plan's edits are in the journal either way.
-- **Replay.** The plan view is not offered while a session replays.
+  An artifact's edits are in the journal either way.
+- **Replay.** No artifact's view is offered while a session replays.
 
 ## Outputs
 
 An expert's work ends at the structure. A view or an export is code: a pure function of the
 artifact that asks no model. It is built apart from every expert and shared by all of them.
 This is the renderer contract the app already keeps: content holds no drawing or layout,
-and a renderer is code with its own presentation state.
+and a renderer is code with its own presentation state. One thing more is handed to the
+sources panel and the Markdown export: the user's notes, only to name by its title a note
+the artifact follows.
 
 An output is made in one of three ways:
 
@@ -243,16 +380,20 @@ never asks one.
 
 View code is written once per layout family, not per expert.
 
-| Family | Draws | Covers |
-|---|---|---|
-| Outline | The tree, indented | Work breakdown, document, checklist, decision tree |
-| Table | Nodes of chosen kinds as rows, attributes as columns | Task list, risk list, decision log |
-| Board | Nodes grouped by an attribute | Sticky clusters; by owner, by status |
-| Timeline | Nodes with a start and an end on a time axis, links as arrows | Gantt, roadmap |
-| Graph | Nodes as boxes, links as arrows | Flow chart, concept map, component diagram |
+| Family | Draws | Covers | State |
+|---|---|---|---|
+| Outline | The tree, indented | Work breakdown, document, checklist, decision tree | Built |
+| Table | Nodes of chosen kinds as rows, attributes as columns | Task list, risk list, decision log | Built |
+| Timeline | Nodes with a start and an end on a time axis, links as arrows | Gantt, roadmap | Built |
+| Graph | Nodes as boxes, links as arrows | Flow chart, concept map, component diagram | Built |
+| Board | Nodes grouped by an attribute | Sticky clusters; by owner, by status | Later |
 
 A radial or fishbone drawing is the tree drawn another way: new code, but no new structure.
 `workspace::canvas` already gives any sheet pan, zoom and fit.
+
+A family is two pieces of code. `src/output.rs` lays it out as plain values (`table`,
+`timeline`, `ticks`, `graph`) and prints the exports (`markdown`, `csv`). It is pure, and
+its tests need no window. `src/ui/artifact.rs` draws what those return.
 
 ### Bindings
 
@@ -264,30 +405,81 @@ pub struct View { pub name: &'static str, pub family: Family }
 pub enum Family {
     Outline,
     Table    { rows: &'static [&'static str], columns: &'static [&'static str] },
-    Board    { cards: &'static [&'static str], group: &'static str },
     Timeline { rows: &'static [&'static str], start: &'static str, end: &'static str, arrows: &'static str },
-    Graph    { arrows: &'static [&'static str] },
+    Graph    { boxes: &'static [&'static str], arrows: &'static str },
+    // Not in code yet: Board { cards, group }
 }
 
 // One of the Planner's
 View { name: "Timeline", family: Family::Timeline {
     rows: &["task", "milestone"], start: "start", end: "due", arrows: "depends_on" } }
+// One of the process designer's
+View { name: "Flow", family: Family::Graph {
+    boxes: &["trigger", "step", "decision", "outcome"], arrows: "then" } }
 ```
 
 A new expert needs bindings and no view code. A new family is written once, and every
-expert can then bind to it. Exports follow the families: Markdown prints the tree, CSV
-prints a table.
+expert can then bind to it. The process designer put that to the test: its Procedure and
+its Steps are bindings to the outline and the table the planner already had, and its Flow
+is the one new family.
+
+Exports follow the families: Markdown prints the tree, and CSV prints the rows of a table
+or a timeline, or the boxes of a graph with what each leads to. `Expert::check` holds a
+binding to the vocabulary: its kinds, attributes and links must be defined, a timeline's
+`start` and `end` must read as days, and a graph's arrows must be a kind of link that can
+join two of its boxes. A family may ask more of a definition than can be checked: a
+timeline's arrows run from the node that waits to the one it waits for, and a graph's from
+a node to what follows it.
 
 ### Rules for a view
 
 - **It draws any valid structure.** Replay does not check a method's rules, so a view cannot
   assume them. What it cannot place, such as a task with no date or a date it cannot read,
-  it lists apart.
+  it lists apart with the reason.
 - **It never changes content.** Editing by hand in a view is not in this plan. When it
   comes, a gesture becomes an `Op`, journaled like an expert's.
 - **Its own state is not content.** Which view is showing, its sort order and its camera
   are UI state.
+- **It reads no clock.** The same journal draws the same picture on any day, so a timeline
+  has no "today" line.
 - **Tests, not evals.** A view is tested like the reducer. Only experts need evals.
+
+### The outputs as built
+
+- **Timeline.** A row with a first and a last day is a bar, and one with a single day is a
+  mark. A row with no dates, a date that is not a day, or a start after its end is listed
+  under the chart with that reason. An arrow points the way time does, from what is waited
+  for to what waits. Where the row that waits begins before the other is over, the arrow
+  is drawn in gold and said in words under the chart. A link with an end that is not on the
+  axis is said in words too, not drawn.
+- **Graph.** Boxes stand in ranks. A box is one rank below the lowest box that leads to it,
+  so every arrow runs down but the one that closes a loop, and within a rank a box stands
+  under what leads to it. An arrow that closes a loop runs back up round the side, in a
+  lane of its own. Of the boxes that tie for a place, one at an end of such an arrow
+  stands last, on the side the arrow runs round, so it crosses no other. A long arrow
+  passes each rank between in a place of its own, beside the boxes and never across one.
+  What a link says of itself is written on its arrow: at a fork, the answer it is the way
+  on for. A box names its kind where the graph draws several, in that kind's colour, which
+  is its place in the definition. A node of the kinds drawn that no arrow joins to another
+  is listed under the diagram with that reason, and a link with one end that is no box is
+  said in words. The page scrolls one way only, so a rank too wide for it is squeezed and
+  never cut off: the boxes narrow, a long name wraps onto a second line, and an answer
+  keeps to half a box's place, cut short beyond it. What a selected box rests on is read
+  under the diagram, since a box cannot grow.
+- **Markdown** prints the whole artifact: the title, the open questions, then the tree as a
+  nested list with each node's attributes and links. Text that would read as markup is
+  escaped. The words a node rests on are not printed: the file carries what was made, not
+  the conversation. A note a node follows is named, because that is where the shape of the
+  work came from: `*follows “Workshop checklist”*`, or `*follows a note*` when the user no
+  longer keeps it. A content node that cites nothing, follows nothing and was not decided
+  by the user is printed as `*assumed*`.
+- **CSV** prints the rows of one view as RFC 4180 has it, with each value as it is written.
+  A graph's file has a row for every node of its kinds, joined or not: its kind where
+  there are several, its name, what it sits under, and what it leads to, with the answer
+  that leads there in brackets.
+  The file begins with a byte-order mark, so that a spreadsheet reads it as UTF-8.
+- **Saving** goes through the save dialog the video export uses and replaces the chosen file
+  whole. It changes nothing in the session, so it is offered wherever an artifact is read.
 
 ### The mind map
 
@@ -300,7 +492,7 @@ every family draw the map with no change to how the map is stored. It is not in 
 | Role | State |
 |---|---|
 | Material: becomes thoughts | Exists ("Drop to add to the map"). A builder reads it like speech. |
-| Grounding: informs the method | Exists as the knowledge base. Reaches experts at step 6. |
+| Grounding: informs the method | Exists as the knowledge base, and experts read it (see Grounding). |
 | Pattern: a template or past example sets the shape | New. Later. |
 
 ## What was corrected
@@ -318,19 +510,56 @@ every family draw the map with no change to how the map is stored. It is not in 
 6. **"Behind" is simpler than a fingerprint.** New thoughts have higher ids, so a watermark
    is enough, and it is also what makes an update read only what is new.
 
+The build corrected four more:
+
+7. **Tabs on the stage, not a tool in the header.** The header has no room to give, and a
+   tab is also where a build shows its progress. Each further expert is one more tab.
+8. **The checks ride with the last part.** A closing turn of their own was one more call for
+   every build.
+9. **What nobody said is refused, not only marked.** An expert's own turn may not add a
+   task that cites no thought it was shown. A view still marks one "assumed", because it
+   draws any valid structure: a node the user added and then released, or one that another
+   method wrote.
+10. **An output may read the user's notes, to name one.** The first design made every view
+    and export a function of the artifact alone. An artifact holds the id of a note it
+    follows, and a reader wants its title, so the sources panel and the Markdown export
+    are handed the notes for that and nothing else.
+
+The second expert showed what the first had hidden, which is what step 7 was for. The loop,
+the journal, the brief, the answer shape and the outline and table views took the process
+designer as they stood. These did not:
+
+11. **What a note may give is the definition's to say.** The shared prompt held the
+    planner's rule: who, by when and how much come only from what was said. A filed
+    procedure does say who does a step. That sentence is now `Expert::grounding`.
+12. **A build's status belongs to its artifact.** The desk kept one progress, one failure
+    and one spend for whatever was built. Each artifact now keeps its own, and one build
+    runs at a time, whichever expert's.
+13. **Shared code was sitting in the planner's files.** The helpers that checks are written
+    with, the eval's bench, the line of facts under a name, the line that says a link in
+    words, and the test helpers each moved to where every expert reaches them
+    (`src/expert.rs`, `examples/eval/`). Scenes and tests that took the planner as "the
+    first expert" now name it.
+14. **A page keeps to the window.** A chart or a diagram drawn for a wide window held the
+    page open past the window's edge once the window was made smaller. The stage now keeps
+    to the room it is given, as the map's does. The plan's timeline had the same fault,
+    unseen until the flow was tried in a small window, and the same line cured it.
+15. **Nothing said which experts there are.** A test now names them, so that one cannot
+    drop out of `expert::ALL` unnoticed.
+
 ## Build order
 
 Each step ends with tests and leaves the app working.
 
-| Step | What | Done when |
-|---|---|---|
-| 1 | Structure and journal: `src/artifact.rs`; the event, `Projection.artifacts` and `SessionView.artifacts` in `src/timeline.rs`; `examples/render_text.rs` prints artifacts. | A journal with artifact events replays to the same artifact. A journal without them opens exactly as before. An invalid event changes nothing. |
-| 2 | The loop and the Planner: `src/expert.rs`, `src/expert/planner.rs`; a builder model setting in `CloudConfig`; scripted-model tests; `examples/plan_eval.rs`. | The eval talk becomes a plan that finds the tasks, invents nothing, honours the correction, keeps the hedge, and asks about the missing owner and date. |
-| 3 | In the app, on demand: worker, header tool, outline view with sources and questions, undo, left out of the recording (`src/ui/artifact.rs`). | Talk, "Create plan", a plan. Talk more, "Update plan" adds without redoing. Undo takes it back. The map is untouched. |
-| 4 | A second and third output, and export: task table, timeline, Markdown, CSV. | One plan is shown three ways and no model was asked again. |
-| 5 | Direction: `Guided`, standing guidance, `kept`. | An instruction changes the plan, and a later update leaves what you decided alone. |
-| 6 | Grounding: the knowledge base briefs the builder; notes are cited. | A plan built with a filed checklist follows it and says where it did. |
-| 7 | The second expert, as a definition only. The process designer is the better test: it leans on links and a graph layout, which the planner barely uses. | Whatever needed new code shows what the definition lacked. Fix the definition. |
+| Step | What | Done when | State |
+|---|---|---|---|
+| 1 | Structure and journal: `src/artifact.rs`; the event, `Projection.artifacts` and `SessionView.artifacts` in `src/timeline.rs`; `examples/render_text.rs` prints artifacts. | A journal with artifact events replays to the same artifact. A journal without them opens exactly as before. An invalid event changes nothing. | Built |
+| 2 | The loop and the Planner: `src/expert.rs`, `src/expert/`; a builder model setting in `CloudConfig`; scripted-model tests; `examples/plan_eval.rs`. | The eval talk becomes a plan that finds the tasks, invents nothing, honours the correction, keeps the hedge, and asks about the missing owner and date. | Built |
+| 3 | In the app, on demand: worker, tabs on the stage, outline view with sources and questions, undo, left out of the recording (`src/ui/artifact.rs`). | Talk, "Create plan", a plan. Talk more, "Update plan" adds without redoing. Undo takes it back. The map is untouched. | Built |
+| 4 | A second and third output, and export: task table, timeline, Markdown, CSV (`src/output.rs`). | One plan is shown three ways and no model was asked again. | Built |
+| 5 | Direction: `Guided`, standing guidance, `kept`. | An instruction changes the plan, and a later update leaves what you decided alone. | Built |
+| 6 | Grounding: the knowledge base briefs the builder; notes are cited (`follows`). | A plan built with a filed checklist follows it and says where it did. | Built |
+| 7 | The second expert, as a definition only: the process designer (`src/expert/process.rs`), the Graph family it binds to, and its eval (`examples/process_eval.rs`, on the bench both evals now share, `examples/eval/`). It is the better test: it leans on links and a graph layout, which the planner barely uses. | Whatever needed new code shows what the definition lacked. Fix the definition. | Built |
 
 Steps 1 to 3 give the first usable artifact.
 
@@ -339,14 +568,24 @@ Steps 1 to 3 give the first usable artifact.
 | Question | Chosen | Why |
 |---|---|---|
 | First expert | Planner | It exercises kinds, attributes, dependencies, questions, and several outputs from one structure. |
+| Second expert | Process designer | It leans on links, loops and a graph layout, which the planner barely uses. |
+| Builds at once | One, whichever expert's | The simplest rule that holds. The next can be asked for as soon as the first is over. |
 | What experts read | Everything said, including what the map parked | An aside for the map can be a task for the plan. |
 | Artifact views in the recording | Left out for now | The knowledge room's precedent; the edits are journaled regardless. |
 | Undo | Per view | A map undo should not take back plan work. |
-| Builder model | The steward's, until the eval measures a better one | Models here are chosen by measurement. |
+| Builder model | The steward's, at low effort | Measured with `examples/plan_eval.rs` on one short talk: it met every check in twelve of thirteen runs. The placer's model met them in eight of nine at a sixth of the cost. One short talk does not tell the two apart, so the careful one stays until a longer talk is measured. With a checklist filed (`grounded=1`), the one run tried opened the note first and met every check. The process designer builds on the same setting: the one run tried with `examples/process_eval.rs` met every check. |
+| What a directed turn may do | Add what nobody said, and change what was decided before | The user outranks the method. The vocabulary still holds. |
+| What code keeps after direction | The parts of nodes | Links, order, questions, the title and removals are held by the standing guidance. |
+| What a note may give a plan | The shape of the work, never who, by when or how much | The notes say how such work is done. Only the speakers say what was decided. |
+| What a note may give a process | The shape, and a step's role, tool and time | A procedure the user filed is how the work goes, who does it included. No eval measures this yet: the process eval has no notes. |
+| What a note must be before it is followed | Opened in full this turn | A line of a note is its gist. Building on a gist is guessing. |
+| How a followed note is named | By its id | A title can change and two notes can share one. The app shows the title. |
 
 ## Later, not in this plan
 
 - Keeping a second artifact live while speaking (needs the pacing generalised).
+- An eval of a process built on a filed procedure, and of a directed turn for either
+  expert.
 - Pattern uploads.
 - A long dropped document transformed from its full text, not from the reader's statements.
 - Neutral wording for the listener ("for a professional mind mapper"), re-measured with
@@ -361,8 +600,8 @@ Steps 1 to 3 give the first usable artifact.
 
 - `generated_art::Artifact` (a finished mural) already uses the name. The new type is
   `artifact::Artifact`; the two never meet.
-- `turn::call` words its errors as "The map agent…". Give it neutral wording or a name
-  before an expert reuses it.
+- `turn::call` words its errors as "The map agent…". An expert's turn rewords them in its
+  own name (`expert::turn::reword`).
 - serde's `rc` feature is off, so `SessionView` cannot serialise an `Arc<Artifact>` as it
   stands. Let the view borrow the artifacts, as it borrows everything else.
 - A citation is resolved in this order: a live thought, a parked one, a retired one through
@@ -371,6 +610,20 @@ Steps 1 to 3 give the first usable artifact.
 - The builder's model settings follow the others: `TACIT_BUILD_MODEL`, `TACIT_BUILD_EFFORT`.
 - A timeline needs nothing new from Rune. The map sheet already places elements with
   `.absolute` and draws with `.line`, `.stroke_path` and `.fill_path`.
-- With the second expert, the header's one tool becomes a chooser.
+- With the second expert, the stage gained one more tab, and one more "Create" beside the
+  tabs until its artifact exists.
+- A graph needs nothing new from Rune either: its boxes are placed with `.absolute`, and
+  its arrows are one `Shape` of strokes and filled tips on a canvas.
+- A kind's colour in a graph is its place among the definition's kinds, from five inks. A
+  definition with a sixth kind shares one.
 - Dates: the builder's brief carries the day, so "next Friday" can be resolved. The
-  attribute holds the day (`2026-12-04`) and the citation keeps the words as said.
+  attribute holds the day (`2026-12-04`) and the citation keeps the words as said. The day
+  is this machine's (`expert::day::here`, through the `time` crate), or UTC's where the
+  machine cannot say how far its clocks stand from it.
+- No attribute may be named like a part every node has: `kind`, `label`, `body`, `parent`,
+  or the words a brief uses for the last two, `text` and `place`. `Node.kept` names both
+  kinds of part, so the names must not meet.
+- A directed turn leaves half of one event's room for the edits that keep what it set.
+- A file is saved as `{title}.md`, or `{title} - {view}.csv`.
+- A timeline is ruled in days while they fit, then in weeks that begin on Monday, then in
+  months, quarters or years.

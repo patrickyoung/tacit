@@ -133,6 +133,11 @@ pub enum Event {
         attachment: String,
         thought_id: u64,
     },
+    /// What an expert made of the conversation changed. `artifact` names which: `plan`.
+    ArtifactChanged {
+        artifact: String,
+        change: crate::artifact::ArtifactEvent,
+    },
 }
 impl Event {
     pub fn leaves(&self) -> Box<dyn Iterator<Item = &Event> + '_> {
@@ -222,6 +227,8 @@ pub struct SessionView<'a> {
     pub attachments: &'a [Attachment],
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub attachment_links: &'a std::collections::BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub artifacts: std::collections::BTreeMap<&'a str, &'a crate::artifact::Artifact>,
 }
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Projection {
@@ -244,6 +251,8 @@ pub struct Projection {
     /// What each attachment says. Shared, since a long document is copied with every event.
     pub readings: std::collections::BTreeMap<String, std::sync::Arc<str>>,
     pub attachment_links: std::collections::BTreeMap<String, u64>,
+    /// What experts made of the conversation, by name. Shared, as the readings are.
+    pub artifacts: std::collections::BTreeMap<String, std::sync::Arc<crate::artifact::Artifact>>,
 }
 impl Projection {
     pub fn content(&self) -> SessionView<'_> {
@@ -259,6 +268,11 @@ impl Projection {
             speech_segments: &self.speech_segments,
             attachments: &self.attachments,
             attachment_links: &self.attachment_links,
+            artifacts: self
+                .artifacts
+                .iter()
+                .map(|(name, artifact)| (name.as_str(), &**artifact))
+                .collect(),
         }
     }
     fn retain_artwork(&mut self, artwork: SessionArtwork) {
@@ -557,6 +571,19 @@ impl Projection {
                 }
                 self.attachment_links
                     .insert(attachment.clone(), *thought_id);
+            }
+            Event::ArtifactChanged { artifact, change } => {
+                crate::artifact::slug("Artifact", artifact).map_err(io::Error::other)?;
+                let current = self.artifacts.get(artifact).map(|a| &**a);
+                match change.reduce(current).map_err(io::Error::other)? {
+                    Some(next) => {
+                        self.artifacts
+                            .insert(artifact.clone(), std::sync::Arc::new(next));
+                    }
+                    None => {
+                        self.artifacts.remove(artifact);
+                    }
+                }
             }
             Event::Transcript {
                 recording,

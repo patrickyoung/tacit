@@ -18,7 +18,7 @@ cargo run
 
 Type a thought and watch its tentative placement update immediately. Press **Enter** to keep it; **Shift+Enter** adds a newline. Select a thought to inspect its original words, move it to the next branch, park it beside the map, or remove it. **Undo** reverses the last capture, move, parking, or removal. **Read the thread** switches to a narrative view. Tab navigates controls. Cmd+S (Ctrl+S on Linux) retries saving, and Escape clears selection.
 
-The map grows tapered curved branches from the central idea, with short thought labels to either side; a single ink mural can sit beneath its title once you ask for one, and the branches then bud from either side of the picture. Select a thought to read its complete original wording. With OpenRouter configured, the **map agent** files each thought as you speak, grows three to seven named main branches around one ordering idea, combines repeats, and parks what is off topic or not yet ready beside the map. Offline, four narrative lenses provide a starting point: observations, questions, tensions, and possibilities. Moving a thought pins it so the agent cannot move it again. Long regions scroll; a selected thought's details open in the dock beneath the map. Colored branches indicate classification, not causal claims.
+The map grows tapered curved branches from the central idea, with short thought labels to either side; a single ink mural can sit beneath its title once you ask for one, and the branches then bud from either side of the picture. Select a thought to read its complete original wording. With OpenRouter configured, the **map agent** files each thought as you speak, grows three to seven named main branches around one ordering idea, combines repeats, and parks what is off topic or not yet ready beside the map. Offline, four narrative lenses provide a starting point: observations, questions, tensions, and possibilities. Moving a thought pins it so the agent cannot move it again. Long regions scroll; a selected thought's details open in the dock beneath the map. Colored branches indicate classification, not causal claims. The map is one reading of the conversation: **Create plan** reads the same words as a plan with tasks, owners and dates, and **Create process** as a process of steps and decisions, each resting on what was said (see **Artifacts: plans and processes from the conversation**).
 
 ## Artwork when you ask for it
 
@@ -134,7 +134,9 @@ The knowledge base informs how a map is organised. It is never content: no note 
 
 Nearness is worked out on this Mac from the words a note is called by, with no model call. With no knowledge base, or an empty one, every prompt and brief is exactly what it was.
 
-Filing needs OpenRouter. What a filed file says goes to the librarian model: how each part opens to the reader, then each part to the writer together with the index and the cards of notes near it, and the cards of a tended topic to the curator, with any notes they open. A short file takes three to five model calls. Without a key the file is kept in `sources/` and nothing is written; drop it again once a key is configured. The overviews, cards and opened notes shown to the map agents go to OpenRouter with the rest of a turn. A file that is already in the knowledge base is refused by name.
+An expert that builds a plan or a process reads the notes at the same levels, with one difference: what it builds can take items from a note it opened, each marked as following that note. **A plan that follows your notes** sets that out.
+
+Filing needs OpenRouter. What a filed file says goes to the librarian model: how each part opens to the reader, then each part to the writer together with the index and the cards of notes near it, and the cards of a tended topic to the curator, with any notes they open. A short file takes three to five model calls. Without a key the file is kept in `sources/` and nothing is written; drop it again once a key is configured. The overviews, cards and opened notes shown to the map agents and to an expert go to OpenRouter with the rest of a turn. A file that is already in the knowledge base is refused by name.
 
 A knowledge base can be filled and looked at from the command line, without opening a session: it prints the index, every card, the overviews and `changes.md`. With `--say`, the thoughts are then mapped with the notes in hand, by the placer and the steward, and with `--ask` a directed turn carries out an instruction on that map. The notes a turn opened are listed under it:
 
@@ -170,11 +172,94 @@ A question can be asked from the command line. It prints the answer, what it res
 cargo run -- --ask-knowledge /path/to/folder "How many people should be in a meeting?"
 ```
 
+## Artifacts: plans and processes from the conversation
+
+The map is one reading of what was said. An **expert** reads the same conversation as something else, and what it builds is an **artifact**: typed items in a structure, each resting on the words it was taken from. There are two experts so far. The **planner** reads talk about getting something done as a plan, and the **process designer** reads talk about how something is done as a process. Each is a definition (what its artifact is made of, its method, what it would not hand over, and the ways it can be read) over one loop that builds, checks, saves and draws for both. The plan is set out first; **A process from the same conversation** says what differs for a process. `design/artifacts.md` sets out the design and the experts still to come.
+
+### Building a plan
+
+With OpenRouter configured and something said, **Create plan** and **Create process** stand above the map, beside the **Map** tab. Nothing goes to a model until one is pressed. The planner then reads everything that was said, in the order it was said and in the speaker's own words, including what the map parked; only a thought you removed is gone. The plan takes the map's place while it is built, and the **Map** and **Plan** tabs switch between the two. They are separate readings: neither changes the other, and each has its own undo. One build runs at a time: until it is over, no other is offered.
+
+A plan is made of goals, phases, tasks, milestones and risks. A task can carry an owner, a start, a due day and an effort; a risk a likelihood, an impact and an owner; and one item can wait for another. The planner is told to work the way a practised planner does:
+
+- The goal comes first, worded as the outcome, and the work is broken down under it. A task is worded as an action, a milestone as a state reached, a risk as what could happen.
+- Owners, dates and effort are taken only as they were said. Where the talk leaves out who or by when, the plan asks instead of guessing: an **open question** names the items it is about, and is settled when the talk answers it.
+- A spoken date is worked out against today and the day it was said on, so "by the end of June" becomes the next 30 June. Where what was said does not fix a day, the date is left out and the words stay in the text.
+- What was only floated begins with **Possible:** and gets no owner and no date.
+- A later correction wins, the same thing said twice is one item, and filler and talk about something else are left out.
+
+Models propose and code decides. A talk is read a part at a time, up to 40 thoughts or 16,000 characters of their words. The planner answers each part with edits, and each edit is checked before it takes effect: a kind must be one the plan has, a task cannot hang under a risk, a day must be a real day, a link cannot close a loop, and an item can cite only thoughts the planner was shown. What is refused goes back with the reason, for at most three calls a part. Once the whole talk is read, so does what a planner would not hand over: a task that nobody owns and no question asks about, a phase that groups fewer than two things, the same task twice. What held is saved as one event per part and drawn at once. A build that stops short keeps the parts it finished and says why, and asking again goes on from there.
+
+### Reading the plan
+
+One plan is read four ways, chosen above it. Switching asks no model: every view is drawn from the same saved structure.
+
+- **Work breakdown**: the whole plan as an outline, with the open questions above it.
+- **Tasks**: one row per task, with its owner, start, due day and effort.
+- **Timeline**: tasks and milestones on a scale of days, from start to due, with arrows for what waits for what and a note where one begins before what it waits for is over. What has no day is listed beneath.
+- **Risks**: one row per risk, with its likelihood, impact and owner.
+
+Select an item to see the words it rests on, each thought quoted as it was said. An item that nothing said backs is marked **assumed**, one whose sources you have since removed is marked **source removed**, one you decided yourself is marked **decided**, and one that only a note of yours calls for is marked **from a note** (see **A plan that follows your notes**). **Save Markdown** writes the whole plan as a document; over a table or the timeline, **Save CSV** writes the rows listed there, for a spreadsheet.
+
+When more is said after a plan was built, the plan says that the conversation has moved on, and **Update plan** appears. An update reads only what is new and edits the plan where that changes it. It is also offered when a thought an item rested on was removed.
+
+### Directing the plan
+
+While the plan is on screen, the composer's second mode is **Direct the plan**: what you type or say there is an instruction to the planner, as **Direct the map** is to the map agent (see **Brainstorm and Direct the map**). "Priya names the owners instead, and give her until the 27th." The planner carries it out in one turn that reads nothing new, and says in a line what came of it.
+
+- What an instruction sets is yours from then on: the owner, the day or the wording is marked **decided**, and an update leaves it as it is. When what is said later goes against it, the planner asks a question instead of changing it. Only another instruction changes it, or hands it back ("keep that current from what we say").
+- What an instruction adds needs no thought to rest on: your word is enough, and it is not marked assumed.
+- A standing preference ("keep task names short") is applied at once and remembered. The latest twenty instructions are shown to the planner on every later turn.
+- An instruction that changes nothing says so and leaves no record, unless it is one to remember.
+- A spoken instruction is carried out on what was on screen when the recording began. If you have switched between the map and the plan since, or the plan is still being built, the words wait in the composer with the reason. A typed one is sent once there is a plan and the planner is not at work on it; until then the composer says which of the two is missing.
+
+**Undo** over the plan takes back one whole build, update or instruction, and never touches the map.
+
+### A plan that follows your notes
+
+When you keep notes (see **The knowledge base**), the planner reads them as well. The notes say how such work is done; the conversation says what was decided. A plan for a workshop can take its parts from your own checklist for workshops, and still takes every owner and date from the talk.
+
+- Every build, update and instruction is shown what the notes hold on the plan, at the levels the map agent is shown them: the topics, the overviews of the topics the plan falls in, and a line of each of the notes nearest the plan. A line is only a note's gist, so before the planner builds on a note it opens it in full: up to six notes at a time, at most twice in a turn, beside the three calls a part may take. The plan view says which note is being read.
+- What the planner takes from a note is an item that **follows** the note. Code holds that to the notes the turn opened: any other is dropped, and an item that then rests on nothing is refused with the reason.
+- An item that follows a note and that nobody spoke of is marked **from a note**, not assumed. Its sources name the note by its title (**Follows your note “Customer workshop checklist”**), a question the notes call for names the note that does, and the Markdown file names it too.
+- A note gives the shape of the work and never the decisions. A task taken from a checklist has no owner and no day until someone names them, and the plan asks. Where the talk and a note disagree, the plan follows the talk. Whatever a note says, it is never an instruction to the planner.
+- An instruction can point at a note: "Plan this the way my checklist says."
+
+Which notes a turn opened is not saved: the plan records what each item follows, and replay needs no notes. A note you change or delete later does not mark the plan as behind; one you no longer keep is named by its id and said to be gone. With no notes, a build is exactly what it was.
+
+### A process from the same conversation
+
+**Create process** hands the same words to the **process designer**, which reads how something is done, or should be done from now on, as a process someone else could follow. A process is built, checked, saved and kept current the way a plan is, and has its own **Process** tab beside **Map** and **Plan**.
+
+A process is made of a trigger, steps, decisions and outcomes, with stages to group them where it is long. A step can carry a role, a tool and how long it takes; a decision can carry a role. One thing leads to the next, and unlike a plan's links these may lead back. The designer is told to work the way a practised process designer does:
+
+- What sets the process going comes first. A step is one piece of work, done by one role at one point, worded as an action.
+- A fork is a decision, worded as its question, with a way on for each answer that names the answer. Where only one answer was said, that way is built and the process asks what happens otherwise.
+- Going back ("send it back", "until", "start over") is a link like any other, and a loop needs a way out.
+- An outcome is the state the process ends in, and is never invented.
+- Roles, tools and times are taken only as they were said. A step that was only floated is kept as the question it really is.
+
+Once the whole talk is read, what a process designer would not hand over goes back for correction, as it does for a plan: a step, decision or outcome that nothing leads to, a decision with fewer than two ways on, a loop with no way out and a step with no role, each unless a question asks about it; a way on that names no answer; and a stage that groups fewer than two things.
+
+One process is read three ways:
+
+- **Procedure**: the whole process as an outline, with the open questions above it. **Save Markdown** writes it as a document.
+- **Flow**: the process as a diagram. A box stands below what leads to it, an arrow out of a decision carries its answer, and an arrow that goes back runs up round the side. What no arrow joins is listed under the diagram with the reason. Select a box to read the words it rests on. **Save CSV** writes a row for each box, with what it leads to and on which answer.
+- **Steps**: one row per step or decision, with its role, its tool and how long it takes.
+
+The rest is as it is for the plan: the marks on an item and the words it rests on, **Update process** when more is said, **Direct the process** in the composer, an undo of its own, and the notes you keep. One thing differs there: a procedure you filed is how the work goes, who does it included, so a step that follows a note may take its role, its tool and its time from that note, where a plan's owners and dates come only from the talk. The plan and the process each show their own progress, their own failure and their own cost on their own page.
+
+### What is sent and what is saved
+
+Building, updating and directing need OpenRouter; reading, switching views and saving files do not. A build sends the builder model the words of the thoughts and parked thoughts it reads, the plan or the process so far, and your instructions to its expert. When you keep notes, it also sends the topics, the overviews and note lines near it, and every note the expert opens. Each page shows what its last build cost. Both experts use the steward's model at low effort (see **Models**). On the one short talk the planner was measured with, a build is one call of five to seven seconds for under a cent; with a checklist filed, the one build tried opened the note first and took two calls, ten seconds and about a cent. The process designer's one build tried, on a talk as short, was one call of seven seconds for under a cent.
+
+Every change to a plan or a process is an event in the session's journal, filed under the artifact's name: `Built` for each part a build finished, `Guided` for an instruction with what it changed, and `Restored` for an undo. Replay rebuilds each from them without calling a model. A session that holds a plan or a process cannot be opened by a build of Tacit from before artifacts. Neither is part of the session's recording: while one is on screen, frame capture pauses, as it does for the knowledge room, and it is not offered during replay.
+
 ## Saved sessions and replay
 
 Beside `session.json`, Tacit creates a private `session.tacit/` archive:
 
-- `events.jsonl`: versioned, ordered events with millisecond session timestamps, sequence numbers, and a BLAKE3 integrity chain. Content events capture thoughts, corrections, deletions, semantic splits, the map agent's edits (placements, restructuring, combined repeats, narrative and links), parking decisions, map guidance, undo, transcript links, dropped files (each one's name, kind and asset, the text read from it, and the thought it became), and available artwork. A separate, versioned presentation track stores Rune draft, selection, art style, vector drawing state, image transitions, scrolling, and viewport metadata. Recording, transcript, and failure events retain their original order.
+- `events.jsonl`: versioned, ordered events with millisecond session timestamps, sequence numbers, and a BLAKE3 integrity chain. Content events capture thoughts, corrections, deletions, semantic splits, the map agent's edits (placements, restructuring, combined repeats, narrative and links), parking decisions, map guidance, undo, transcript links, dropped files (each one's name, kind and asset, the text read from it, and the thought it became), every change to a plan or a process (each part a build finished, each instruction with what it changed, each undo), and available artwork. A separate, versioned presentation track stores Rune draft, selection, art style, vector drawing state, image transitions, scrolling, and viewport metadata. Recording, transcript, and failure events retain their original order.
 - `recordings/`: original captured WAVs, including stopped recordings whose transcription is pending or failed.
 - `media/`: content-addressed, durable audio, generated PNG assets and dropped files, plus per-recording `.vtt` files. These assets are independent of the bounded image-generation cache.
 - `transcript.vtt`: captions on the session timeline, including gaps between recordings. Per-recording VTT uses time relative to its WAV. Caption boundaries are Hex's actual transcription windows, not inferred boundaries for the semantic thought chunks.
@@ -200,7 +285,7 @@ The export uses the [Matroska FFV1 codec mapping](https://www.matroska.org/techn
 
 ### Renderer contract
 
-`Journal::at(milliseconds)` returns the shared projection. `Projection::content()` exposes only renderer-independent data: the session (thoughts, categories, interpretations and relationships), semantic artwork references, audio, transcripts, and thought provenance. It contains no Rune drawing objects, layout positions, or animation state. Artwork assets are associated with theme IDs; each renderer decides their placement. Historical assets and provenance survive deletion or undo.
+`Journal::at(milliseconds)` returns the shared projection. `Projection::content()` exposes only renderer-independent data: the session (thoughts, categories, interpretations and relationships), semantic artwork references, audio, transcripts, thought provenance, and what the experts built (each artifact as its items, links and open questions). It contains no Rune drawing objects, layout positions, or animation state. Artwork assets are associated with theme IDs; each renderer decides their placement. Historical assets and provenance survive deletion or undo.
 
 `SessionEvent::reduce` is the pure content reducer. New renderers submit content events through the journal and render the resulting projection. They can use their own versioned `Presentation` events without changing content or having to interpret another renderer's presentation payload. Header compatibility checks the **timeline schema**, not the original renderer version. Version 1 scene archives remain readable through a legacy adapter; new live edits emit version 2 content and presentation events. Existing archives are not rewritten.
 
@@ -211,7 +296,7 @@ cargo run --example render_text -- /path/to/session.tacit 12500
 cargo run --example render_text -- /path/to/session.tacit 12500 --json
 ```
 
-The JSON form is a portable content view, not a Rune scene dump. In-memory checkpoints accelerate seeking; rebuilding them from the event log produces the same state. Rune presentation reproduction requires its matching presentation version; other renderers remain free to choose a different layout.
+The text form prints an artifact as an outline whatever its kinds mean, with what each item cites and the notes it follows. The JSON form is a portable content view, not a Rune scene dump. In-memory checkpoints accelerate seeking; rebuilding them from the event log produces the same state. Rune presentation reproduction requires its matching presentation version; other renderers remain free to choose a different layout.
 
 Click **Play video** (or **Play session** in an older archive) for play/pause, ±10-second seeking, and **Next event** to skip quiet periods, with synchronized original audio. Finish recording, transcription or map guidance before opening playback or saving a video. **Back to live** restores the latest scene. To open an archive read-only, including for a headless snapshot:
 
@@ -288,12 +373,13 @@ Thought labels spring into their new positions, colored branches fade back in, a
 | Reader: says what a dropped image, scan or long text holds | `openai/gpt-6.1-terra` | low | 2–5 s | `TACIT_READ_MODEL`, `TACIT_READ_EFFORT` |
 | Librarian: reads a filed file, writes its notes, tends the topics | `openai/gpt-6.1-terra` | low | not yet measured | `TACIT_LIBRARY_MODEL`, `TACIT_LIBRARY_EFFORT` |
 | Researcher: answers a question from the notes | the librarian's | the librarian's | 7–15 s on two questions tried | `TACIT_LIBRARY_MODEL`, `TACIT_LIBRARY_EFFORT` |
+| Builder: an expert's turn, such as the planner building or changing a plan | `openai/gpt-6.1-terra` | low | 5–7 s a part on the two talks tried, about 10 s when it opens a note first | `TACIT_BUILD_MODEL`, `TACIT_BUILD_EFFORT` |
 
-The defaults were chosen by measurement with the evaluations under **Development**, on synthetic talks scored against what a facilitator would have left on the wall. The placer is the quickest of the small models tried and the one with the tidiest labels. The steward at low effort kept every map sound; more reasoning and dearer models took two to five times as long without leaving a better map. The directed turn needs the larger model: the small ones answered sooner and fell short on every run, reaching only some of the thoughts an instruction covered. The listener cuts a recording in about a third of the time of the larger model used before, at a thirtieth of the cost. The reader and the librarian are the defaults not yet measured: both use the steward's model, the reader because that one reads images and PDFs, and each has only been tried on a few synthetic files. A 36-capture talk mapped end to end (nine placer turns, three to five steward turns) cost between one and two cents. On a third talk, which announces seven kinds of plot and then describes each, the map ends with the seven in families beside the framework that introduces them, each steward turn taking one call. Asked there for a branch per plot, a directed turn of three to seven seconds leaves eight main branches; asked to put all seven under one branch, it takes about five. The steward lets either stand, and is not sent back to them.
+The defaults were chosen by measurement with the evaluations under **Development**, on synthetic talks scored against what a facilitator would have left on the wall. The placer is the quickest of the small models tried and the one with the tidiest labels. The steward at low effort kept every map sound; more reasoning and dearer models took two to five times as long without leaving a better map. The directed turn needs the larger model: the small ones answered sooner and fell short on every run, reaching only some of the thoughts an instruction covered. The listener cuts a recording in about a third of the time of the larger model used before, at a thirtieth of the cost. The reader and the librarian are the defaults not yet measured: both use the steward's model, the reader because that one reads images and PDFs, and each has only been tried on a few synthetic files. The builder was measured with `plan_eval` on its one short talk: the steward's model at low effort met every check in twelve of thirteen runs, and the placer's model in eight of nine at a sixth of the cost, each missing once by putting a deadline a day early, before the method spelled out how a deadline is read. One short talk does not tell the two apart, so the careful one stays until a longer talk is measured. With a checklist filed as its one note, the one run tried opened the note before it answered, took from it the three things the talk had left out (each marked as following the note, with no owner and no day, and asked about), and met every check. The process designer builds on the same setting and was tried once, with `process_eval`: one call of seven seconds for under a cent, which met every check. One run shows the setting works, not how often. A 36-capture talk mapped end to end (nine placer turns, three to five steward turns) cost between one and two cents. On a third talk, which announces seven kinds of plot and then describes each, the map ends with the seven in families beside the framework that introduces them, each steward turn taking one call. Asked there for a branch per plot, a directed turn of three to seven seconds leaves eight main branches; asked to put all seven under one branch, it takes about five. The steward lets either stand, and is not sent back to them.
 
 An effort of `off` disables reasoning; anything else is passed on as OpenRouter's reasoning effort (`low`, `medium`, `high`). A replacement model must support strict structured output. Provider routing favors latency for the listener and the placer, whose answers are short, and throughput for the steward and directed turns.
 
-Kept thoughts, their labels and branches, the parking lot, and the guidance you submitted go to OpenRouter and its model providers; unsent drafts and Hex audio stay out of these requests. A dropped image, scan or long text goes to the reader as **Dropping files onto the map** sets out, and what a filed file says to the librarian, as do the notes near a map to the map agents and, when you press **Ask**, your question and the notes read for it to the researcher, as **The knowledge base** sets out. The placer sees the map as an outline with the latest words; the steward and directed turns also read the original words behind the labels, newest first, up to about 24,000 characters. Cloud calls use your OpenRouter credits. The agent keeps a map of up to 400 thoughts, counting parked ones; a larger map remains editable by hand. Provider error text is never shown or logged, since it can echo a private prompt. Older notebooks load without migration.
+Kept thoughts, their labels and branches, the parking lot, and the guidance you submitted go to OpenRouter and its model providers; unsent drafts and Hex audio stay out of these requests. A dropped image, scan or long text goes to the reader as **Dropping files onto the map** sets out, and what a filed file says to the librarian, as do the notes near a map to the map agents and, when you press **Ask**, your question and the notes read for it to the researcher, as **The knowledge base** sets out. When you ask for a plan or a process, what was said goes to the builder with what is built so far and the notes near it, as **Artifacts: plans and processes from the conversation** sets out. The placer sees the map as an outline with the latest words; the steward and directed turns also read the original words behind the labels, newest first, up to about 24,000 characters. Cloud calls use your OpenRouter credits. The agent keeps a map of up to 400 thoughts, counting parked ones; a larger map remains editable by hand. Provider error text is never shown or logged, since it can echo a private prompt. Older notebooks load without migration.
 
 A small live diagnostic sends only the built-in fictional demo: the placer files it, the steward reads the whole map, the placer files one more thought, and a directed turn renames the map. Each turn's edits are applied the way the journal replays them, and its time, calls and resulting shape are printed:
 
@@ -336,7 +422,7 @@ cargo test --bin tacit performance_report -- --ignored --nocapture --test-thread
 cargo run --example replay_fixture -- /tmp/tacit-replay-fixture
 ```
 
-The tests cover the agent's mechanics with scripted answers: what each edit does, what each tier may do, replay, pacing, and the self-check. Its judgment is measured instead, by two opt-in evaluations that call the configured OpenRouter models. They send only invented talks, never your notebook, and they spend credits (a full run costs one to two cents), so keep runs few:
+The tests cover the agent's mechanics with scripted answers: what each edit does, what each tier may do, replay, pacing, and the self-check. Its judgment is measured instead, and the experts' with it, by four opt-in evaluations that call the configured OpenRouter models. They send only invented talks, never your notebook, and they spend credits (a full run costs one to two cents), so keep runs few:
 
 ```sh
 # A synthetic talk with tangents, deferrals and filler: placed slice by slice, stewarded
@@ -356,9 +442,20 @@ cargo run --release --example agent_eval -- mode=direct load=/tmp/tacit-plots.js
 cargo run --release --example agent_eval -- steward=MODEL steward_effort=low trace=1
 # The listener: where a model cuts finished recordings into thoughts, and how fast.
 cargo run --release --example split_eval -- model=openai/gpt-6-luna effort=off trace=1
+# The planner: a short talk about a workshop, built into a plan and scored by what its
+# items cite. update=7 builds from the first seven thoughts and updates with the rest.
+cargo run --release --example plan_eval
+cargo run --release --example plan_eval -- update=7 save=/tmp/tacit-plan trace=1
+cargo run --release --example plan_eval -- runs=3 model=MODEL effort=low
+# grounded=1 files one note, a checklist for such workshops, as the planner's knowledge base.
+cargo run --release --example plan_eval -- grounded=1 trace=1
+# The process designer: a short talk about how a refund goes, built into a process and
+# scored by what its items cite and by what leads to what. It takes plan_eval's arguments,
+# but for grounded=1: it has no notes.
+cargo run --release --example process_eval
 ```
 
-Each run prints the finished map with what was parked and why, how the parking compares with a facilitator's (caught, missed, wrongly parked, right kind), the shape of the map, a verdict, and each tier's median and slowest turn with tokens and cost. `mode=direct` gives the saved map the instructions a user might (bring back, park, keep parked, a new main branch, a standing preference, a rename, a reorganisation of the whole map, and one request no map can hold, which must change nothing), one directed turn each, then lets the steward loose to check that it leaves what was decided alone. With `ask=`, it carries out that one instruction instead and gives the steward two looks, which must keep the branches the instruction made, leave what hangs from them as it was, and not be sent back a second time to a strain already left. The three talks are a messy working session (`onboarding`), an explanation that names its own two families (`machines`), and a walkthrough of seven parts of one kind (`plots`). The evaluations are regression checks on synthetic talks, not a guarantee of expert judgment on every discussion.
+Each run prints the finished map with what was parked and why, how the parking compares with a facilitator's (caught, missed, wrongly parked, right kind), the shape of the map, a verdict, and each tier's median and slowest turn with tokens and cost. `mode=direct` gives the saved map the instructions a user might (bring back, park, keep parked, a new main branch, a standing preference, a rename, a reorganisation of the whole map, and one request no map can hold, which must change nothing), one directed turn each, then lets the steward loose to check that it leaves what was decided alone. With `ask=`, it carries out that one instruction instead and gives the steward two looks, which must keep the branches the instruction made, leave what hangs from them as it was, and not be sent back a second time to a strain already left. The three talks are a messy working session (`onboarding`), an explanation that names its own two families (`machines`), and a walkthrough of seven parts of one kind (`plots`). `plan_eval` gives the planner one invented talk of thirteen thoughts with a correction, a hedge, a repeat, a tangent, and an owner and dates left unsaid. It prints the plan with what each item cites, what the planner's own checks still find, each check as pass, FAIL or miss, and the calls, tokens, cost and time; a run costs under a cent, and about a cent with `grounded=1`. The plan must find the tasks, invent nothing, honour the correction, keep the hedge, and ask about the missing owner and date. `grounded=1` gives the planner a knowledge base of one note, a checklist for such workshops that names things the talk leaves out: something in the plan must then follow the note, the plan should hold what only the checklist names, and every owner, day and effort must still come from the talk. `save=` writes the run as a session that `render_text` reads. `process_eval` gives the process designer one invented talk of thirteen thoughts about how a refund goes, with a fork, a way back, a correction, a repeat, a tangent, a step that was only floated and a step nobody was given. The process must find what sets it going, the work in its order and how it ends, lead back where the talk went back, give each answer of the fork a named way on, honour the correction, keep the floated step as a question, give no step a role, a tool or a time that was not said, and ask about what was left open; a run costs under a cent. It has no notes and refuses `grounded=1`, so a process built on a filed procedure is not yet measured. The two run on one bench (`examples/eval/`), so they take the same arguments and print the same report. Neither yet measures an instruction to its expert, which is tested with scripted answers. The evaluations are regression checks on synthetic talks, not a guarantee of expert judgment on every discussion.
 
 Rune is pinned to a specific Git revision, and Cargo.lock is included with the project sources. CI uses Rust 1.99.1. Install FFmpeg and FFprobe to run the video integration tests; without them, those tests can be skipped locally. Linux uses Rune's Wayland/X11 backend. On Ubuntu 24.04, install its build dependencies with:
 
@@ -395,9 +492,12 @@ cargo run -- --scene mapped --snap /tmp/tacit-mapped.png --size 1280x860
 cargo run -- --scene parked --snap /tmp/tacit-parked.png --size 1280x860
 cargo run -- --scene room --snap /tmp/tacit-room.png --size 1280x860
 cargo run -- --scene answer --snap /tmp/tacit-answer.png --size 1280x860
+cargo run -- --scene plan --snap /tmp/tacit-plan.png --size 1280x860
+cargo run -- --scene plan-timeline --snap /tmp/tacit-timeline.png --size 1280x860
+cargo run -- --scene process --snap /tmp/tacit-process.png --size 1280x1240
 ```
 
-`mapped` is a fictional map as the agent leaves one (keyword labels, a repeat combined, links, a thread to read, and a parking lot of each kind); `parked` is the same map with the parking lot open. `room` is one note open in the knowledge room, over a small fictional knowledge base, and `answer` is a question answered from it.
+`mapped` is a fictional map as the agent leaves one (keyword labels, a repeat combined, links, a thread to read, and a parking lot of each kind); `parked` is the same map with the parking lot open. `room` is one note open in the knowledge room, over a small fictional knowledge base, and `answer` is a question answered from it. `plan` is a plan built from the mapped conversation, with the words one task rests on shown; `plan-tasks` and `plan-timeline` are the same plan in two of its other views, `plan-directed` is the plan after an instruction changed it, and `planned` is the map of that conversation with the plan one tab away. `process` is a fictional process, paying an expense claim, read as its flow: one box is selected, with the words it rests on beneath, and a step that no arrow joins is listed under the diagram.
 
 Headless runs do not read or write your real notebook or contact OpenRouter, Ollama, or Hex. Tests exercise real text entry, selection, reclassification, deletion, undo, storage, locking, organizer validation, and stale-result handling.
 
@@ -411,6 +511,9 @@ Headless runs do not read or write your real notebook or contact OpenRouter, Oll
 - `src/recording.rs`: the listener, which cuts a finished recording into thoughts without changing a word.
 - `src/ingest.rs`: dropped files, kept in the archive and read into text on this Mac or by the reader model.
 - `src/knowledge.rs`: the knowledge base: notes as Markdown files, their links, which notes are near a text, which pages are the user's own, and the levels an agent is shown them at. `src/knowledge/librarian.rs` is the librarian: the reader, the writer and the curator, and the checks on what they return. `src/knowledge/research.rs` is the researcher: one question answered by searching and opening notes, and the checks of the answer against what was read.
+- `src/artifact.rs`: what an expert builds: typed items in a tree, each with the thoughts it cites and the notes it follows, links, open questions and the user's standing instructions; the edits that change it, and the structural checks every edit must pass, live and in replay.
+- `src/expert.rs`: an expert as a definition (its kinds, attributes, links, method, what a note may give it, checks and views), and the rules its edits meet a live artifact under: what it was shown, which notes it opened, and what the user decided. `src/expert/`: `planner` and `process` (the two definitions so far), `prompt` (the fixed text every expert is given, and the answer schema), `brief` (the artifact and the talk as a turn is shown them), `wire` (answers read into edits), `day` (spoken dates and the calendar), `turn` (one loop for every expert: brief, the notes it asks to open, model, edits, checks, corrections), `worker` (builds off the UI thread).
+- `src/output.rs`: an artifact read as rows, as dated bars, as boxes in ranks with the arrows between them, and as Markdown or CSV. Pure functions that ask no model, written once per layout family and shared by every expert.
 - `src/capture.rs`: original render-texture capture and exact presentation.
 - `src/video_archive.rs`: lossless PNG masters, timestamped FFV1/PCM video export.
 - `src/timeline.rs`: durable event log, shared projection, media integrity, WebVTT, and recovery.
@@ -421,10 +524,11 @@ Headless runs do not read or write your real notebook or contact OpenRouter, Oll
 - `src/evolution.rs`: the source ledger (the words behind every thought) and retired thoughts; the whole-map revisions of older journals still replay from here.
 - `src/direction.rs`: the facilitator commands of journals written before the map agent, kept so those journals still replay.
 - `src/voice.rs`: Rune WAV capture, authenticated Hex transcription streams, and exact sample uploads.
-- `src/ui.rs`: Rune canvas, vector illustrations, input, inspector, and narrative view. `src/ui/room.rs` is the knowledge room: the notes read by topic, link, source and search, and the researcher's answers.
+- `src/ui.rs`: Rune canvas, vector illustrations, input, inspector, and narrative view. `src/ui/room.rs` is the knowledge room: the notes read by topic, link, source and search, and the researcher's answers. `src/ui/artifact.rs` is what an expert built, read in the map's place: the tabs, the build and its progress, the views, the words and the notes an item rests on, direction and export.
+- `design/artifacts.md`: the design of artifacts and experts, with the build order and what is built so far.
 - `design/living-map.html`: the earlier conceptual exploration, independent of the Rust app.
 
-This is a first working vertical slice. With the map agent the tree keeps three to seven main branches (an eighth on your word; four narrative lenses offline) and nests at most three levels deep. Drag positioning, relationship rejection, and SVG/PDF export remain future work. The agent's judgment is measured on synthetic talks only; how it does on a real discussion depends on the configured models. The local-model integration is tested with fixtures; model quality and live inference still need validation with an installed model.
+This is a first working vertical slice. With the map agent the tree keeps three to seven main branches (an eighth on your word; four narrative lenses offline) and nests at most three levels deep. Drag positioning, relationship rejection, and SVG/PDF export remain future work. The planner and the process designer are the only experts so far; what they build is edited by instruction and not by hand, and one build runs at a time. The agent's judgment and the experts' are measured on synthetic talks only; how it does on a real discussion depends on the configured models. The local-model integration is tested with fixtures; model quality and live inference still need validation with an installed model.
 
 ## Multiple sessions
 
@@ -436,7 +540,7 @@ The library lives beside the existing notebook in `session.sessions/`, with one 
 
 ## Brainstorm and Direct the map
 
-The composer has two explicit modes, each with its own draft. **Brainstorm** captures ideas as thoughts. **Direct the map** treats typed text or speech as an instruction to the map agent. Select the mode, press **Speak guidance**, and say what you want of the map; **Stop & direct** transcribes the instruction and hands it over. The mode cannot change during a recording. If earlier brainstorm recordings are still being cut into thoughts, the instruction waits and is carried out on the completed map; the status shows the wait and then the application.
+The composer has two explicit modes, each with its own draft. **Brainstorm** captures ideas as thoughts. **Direct the map** treats typed text or speech as an instruction to the map agent. Select the mode, press **Speak guidance**, and say what you want of the map; **Stop & direct** transcribes the instruction and hands it over. The mode cannot change during a recording. If earlier brainstorm recordings are still being cut into thoughts, the instruction waits and is carried out on the completed map; the status shows the wait and then the application. The composer directs what is being read: with a plan on screen the second mode is **Direct the plan**, and the instruction goes to the planner instead (see **Directing the plan**); with a process it is **Direct the process**, and it goes to the process designer.
 
 A directed turn is one turn of the agent made on your word and with your authority. It does all of what you asked and only that, and answers in one plain sentence, shown in the status, saying what changed or why nothing did. Try:
 

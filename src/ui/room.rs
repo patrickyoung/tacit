@@ -18,7 +18,7 @@ const HITS: usize = 12;
 /// How many notes the way in lists as filed last.
 const LATEST: usize = 5;
 /// How wide a page of reading runs.
-const MEASURE: f32 = 760.0;
+pub(super) const MEASURE: f32 = 760.0;
 
 /// Where a reader stands in the notes.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +86,7 @@ impl State {
             return;
         }
         self.sessions_open = false;
+        self.close_artifact();
         self.room.open = true;
         if self.room.trail.is_empty() {
             self.room.trail.push(Place::Entry);
@@ -356,11 +357,11 @@ impl State {
 }
 
 /// A heading within a page.
-fn heading(text: &str) -> El {
+pub(super) fn heading(text: &str) -> El {
     kit::eyebrow(text, MUTED).pl(12.0).mt(10.0)
 }
 /// Reading text at the width a line is comfortable at.
-fn reading(content: impl Into<String>, size: f32, color: Color) -> El {
+pub(super) fn reading(content: impl Into<String>, size: f32, color: Color) -> El {
     label(content, size, color)
         .max_w(MEASURE)
         .wrap_anywhere()
@@ -425,7 +426,7 @@ fn to_note(key: String, mark: &str, note: &Note, why: Option<(&str, bool)>) -> E
     let to = Place::Note(note.id.clone());
     way(key, mark, &note.title, &note.gist, why, to)
 }
-fn count(n: usize, of: &str) -> String {
+pub(super) fn count(n: usize, of: &str) -> String {
     match n {
         1 => format!("1 {of}"),
         n => format!("{n} {of}s"),

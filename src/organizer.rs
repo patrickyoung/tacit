@@ -80,6 +80,20 @@ pub const READ_EFFORT: &str = STEWARD_EFFORT;
 /// like it this choice has not been measured.
 pub const LIBRARY_MODEL: &str = STEWARD_MODEL;
 pub const LIBRARY_EFFORT: &str = STEWARD_EFFORT;
+/// An expert builds an artifact from the conversation (`expert::turn`): a plan from talk about
+/// getting something done, a process from talk about how something is done. Measured with
+/// `examples/plan_eval.rs` on its one short talk: the steward's model at low effort met every
+/// check in twelve of thirteen runs, reading the talk in one call of five to seven seconds for
+/// under a cent; its one miss put a deadline a day early, before the method spelled out how a
+/// deadline is read. The placer's model at the same effort met them in eight of nine runs at a
+/// sixth of the cost, with the same miss. One short talk does not tell the two apart, so the
+/// careful one stays until a longer talk is measured. With a checklist filed as the user's one
+/// note (`grounded=1`), the one run tried opened the note before it answered and met every
+/// check, in two calls and ten seconds for about a cent. The process designer builds on the
+/// same setting: the one run tried with `examples/process_eval.rs` met every check, in one call
+/// of seven seconds for under a cent.
+pub const BUILD_MODEL: &str = STEWARD_MODEL;
+pub const BUILD_EFFORT: &str = STEWARD_EFFORT;
 
 #[derive(Clone)]
 pub struct CloudConfig {
@@ -96,6 +110,8 @@ pub struct CloudConfig {
     pub read_effort: String,
     pub library_model: String,
     pub library_effort: String,
+    pub build_model: String,
+    pub build_effort: String,
 }
 impl CloudConfig {
     /// One client is one connection pool: keep it for as long as the calls keep coming.
@@ -149,6 +165,8 @@ impl CloudConfig {
             read_effort: var("TACIT_READ_EFFORT", READ_EFFORT),
             library_model: var("TACIT_LIBRARY_MODEL", LIBRARY_MODEL),
             library_effort: var("TACIT_LIBRARY_EFFORT", LIBRARY_EFFORT),
+            build_model: var("TACIT_BUILD_MODEL", BUILD_MODEL),
+            build_effort: var("TACIT_BUILD_EFFORT", BUILD_EFFORT),
         }))
     }
 }

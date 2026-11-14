@@ -1,3 +1,4 @@
+mod artifact;
 mod kit;
 mod room;
 mod workspace;
@@ -204,6 +205,9 @@ pub struct State {
     /// Where the notes are read, and the researcher that answers questions from them.
     room: room::Room,
     researcher: Option<tacit::knowledge::research::Worker>,
+    /// What experts build from the conversation, and the worker that builds it.
+    desk: artifact::Desk,
+    builder: Option<tacit::expert::worker::Worker>,
     voice_worker: Option<voice::Worker>,
     voice_state: VoiceState,
     voice_status: String,
@@ -530,6 +534,8 @@ impl State {
             know_over: false,
             room: room::Room::default(),
             researcher: None,
+            desk: Default::default(),
+            builder: None,
             voice_worker: None,
             voice_state: VoiceState::Unavailable,
             voice_status: "Hex is not connected".into(),
@@ -765,6 +771,7 @@ impl State {
             VoiceCommand::Start => {
                 self.voice_state == VoiceState::Ready
                     && !self.directing()
+                    && !self.desk.directed()
                     && self.queued_direction.is_none()
             }
             VoiceCommand::Retry(_) => matches!(
@@ -849,6 +856,7 @@ impl State {
                     start_ms,
                 }];
                 if self.direction_mode {
+                    self.desk.spoken = Some((id.clone(), self.reading_artifact()));
                     events.push(tacit::timeline::Event::RecordingDirected { id });
                 }
                 self.timeline_event(tacit::timeline::Event::Transaction { events });
@@ -987,7 +995,7 @@ impl State {
                     self.voice_state = VoiceState::Ready;
                     self.direction_mode = true;
                     self.direction_draft = TextEdit::new(&text);
-                    self.submit_direction();
+                    self.submit_spoken(&id);
                     return;
                 }
                 let thought_id = self.projection.session.next_id;
@@ -1161,6 +1169,11 @@ impl State {
         }
         let instruction = self.direction_draft.text.trim().to_owned();
         if instruction.is_empty() {
+            return;
+        }
+        // Over an artifact, what the user asks is for its expert.
+        if let Some(expert) = self.reading_artifact() {
+            self.direct_artifact(expert, instruction);
             return;
         }
         if self.agent.is_none() {
@@ -1705,8 +1718,9 @@ impl State {
         &mut self,
         pixels: Option<tacit::timeline::PixelFrame>,
     ) -> Result<(), String> {
-        // What is read in the knowledge room is not part of the session's recording.
-        let aside = self.sessions_open || self.room.open;
+        // What is read in the knowledge room or in an artifact is not part of the session's
+        // recording.
+        let aside = self.sessions_open || self.room.open || self.desk.open.is_some();
         if aside || self.replay.is_some() || self.read_only || self.journal.is_none() {
             return Ok(());
         }
@@ -1963,6 +1977,7 @@ impl State {
             && self.pending_recordings.is_empty()
             && !self.directing()
             && self.queued_direction.is_none()
+            && self.desk.busy().is_none()
             && !self.video_busy()
     }
     fn play_session(&mut self) {
@@ -2078,7 +2093,7 @@ impl State {
         }
     }
     pub fn capturing_pixels(&self) -> bool {
-        let aside = self.sessions_open || self.room.open;
+        let aside = self.sessions_open || self.room.open || self.desk.open.is_some();
         self.journal.is_some() && !self.read_only && self.replay.is_none() && !aside
     }
     pub fn capture_failed(&mut self, error: String) {
@@ -2167,6 +2182,7 @@ impl State {
         ) || !self.pending_recordings.is_empty()
             || self.directing()
             || self.queued_direction.is_some()
+            || self.desk.busy().is_some()
         {
             return;
         }
@@ -2298,7 +2314,7 @@ impl State {
             && let Some(j) = &self.journal
             && let Some((_, _, text)) = j.projection.transcripts.iter().rev().find(|(id, _, text)| {
                 j.projection.direction_recordings.contains(id) && !j.entries.iter().flat_map(|e| e.event.leaves()).any(|e| {
-                    matches!(e, tacit::timeline::Event::SessionChanged { change: SessionEvent::Directed { instruction, .. } | SessionEvent::Guided { instruction, .. } } if instruction.trim() == text.trim())
+                    matches!(e, tacit::timeline::Event::SessionChanged { change: SessionEvent::Directed { instruction, .. } | SessionEvent::Guided { instruction, .. } } | tacit::timeline::Event::ArtifactChanged { change: tacit::artifact::ArtifactEvent::Guided { instruction, .. }, .. } if instruction.trim() == text.trim())
                 })
             }) {
                 self.direction_mode = true;
@@ -2451,6 +2467,11 @@ impl State {
     }
     fn undo(&mut self) {
         if self.read_only {
+            return;
+        }
+        // In an artifact, undo is the artifact's own and the map is left alone.
+        if self.reading_artifact().is_some() {
+            self.undo_artifact();
             return;
         }
         // Guidance that has not reached the map is the latest thing to take back. An answer
@@ -4351,7 +4372,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 }
 pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.modern_ui && s.replay.is_none() && !s.story && !s.room.open {
+    let reading = s.room.open || s.reading_artifact().is_some();
+    if s.modern_ui && s.replay.is_none() && !s.story && !reading {
         match event.key {
             Key::Command('+') | Key::Command('=') => {
                 s.zoom_center(1.2);
@@ -4388,6 +4410,15 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if s.reading_notes() {
                 s.room_back();
+                return true;
+            }
+            if s.reading_artifact().is_some() {
+                // The dock stays under an artifact, so a recording may be under way.
+                if s.voice_state == VoiceState::Recording {
+                    s.voice_command(VoiceCommand::Cancel);
+                } else {
+                    s.artifact_back();
+                }
                 return true;
             }
             if s.replay.is_some() {
@@ -4496,6 +4527,11 @@ pub fn setup(s: &mut State, wake: rune::Waker) {
                 recording_wake()
             }));
             files(s, Some(config.clone()));
+            let builder_wake = wake.clone();
+            s.builder = Some(tacit::expert::worker::Worker::start(
+                Some(config.clone()),
+                move || builder_wake(),
+            ));
             s.agent = Some(tacit::agent::Worker::start(config, move || wake()));
             return;
         }
@@ -4753,6 +4789,11 @@ fn poll_live(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.receive_research(response);
         changed = true;
     }
+    while let Some(response) = s.builder.as_ref().and_then(|w| w.receive.try_recv().ok()) {
+        s.receive_build(response);
+        changed = true;
+    }
+    changed |= s.start_waiting_build();
     // Guidance waits for the agent, and without one nothing would ever take it from the queue.
     if (s.read_only || s.agent.is_none()) && s.queued_direction.take().is_some() {
         s.direction_status = "The map agent is not running; your instruction is kept here".into();
@@ -7087,6 +7128,65 @@ mod tests {
         }
     }
     #[test]
+    fn the_fitted_map_starts_below_the_tabs_that_float_over_it() {
+        // The tabs stand over the top left corner of the map, as wide as there are things to
+        // read or to ask for. The fitted map gives them their row and keeps to the middle.
+        for size in [
+            (820.0, 640.0),
+            (1280.0, 700.0),
+            (1280.0, 860.0),
+            (1680.0, 1000.0),
+        ] {
+            for planned in [false, true] {
+                let mut rt = runtime(size);
+                if planned {
+                    rt.state = State::planned_demo();
+                }
+                let _planner = builder(&mut rt.state);
+                rt.check_live_only(false);
+                rt.invalidate();
+                rt.frame(1.0);
+                rt.frame(1.0);
+                // A plan to ask for, or a plan to read.
+                assert_eq!(rt.find("build-plan").is_some(), !planned);
+                assert_eq!(rt.find("view-plan").is_some(), planned);
+                let elements = rt.elements();
+                let rect = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap()
+                        .rect
+                };
+                let (map, hub, tabs) = (rect("map"), rect("central-idea"), rect("artifacts"));
+                assert!(
+                    tabs[0] > map[0] && tabs[0] + tabs[2] < map[0] + map[2] && tabs[1] > map[1],
+                    "{size:?}: {tabs:?} leaves {map:?}"
+                );
+                assert!(
+                    (hub[0] + hub[2] / 2.0 - map[0] - map[2] / 2.0).abs() < 1.0,
+                    "{size:?}: {hub:?} is off the middle of {map:?}"
+                );
+                for idea in elements.iter().filter(|e| {
+                    e.key.as_deref().is_some_and(|key| {
+                        key == "central-idea"
+                            || key.starts_with("theme-heading-")
+                            || key
+                                .strip_prefix("thought-")
+                                .is_some_and(|id| id.parse::<u64>().is_ok())
+                    })
+                }) {
+                    let [x, y, _, _] = idea.rect;
+                    assert!(
+                        x >= tabs[0] + tabs[2] || y >= tabs[1] + tabs[3],
+                        "{size:?}: {:?} starts under the tabs",
+                        idea.key
+                    );
+                }
+            }
+        }
+    }
+    #[test]
     fn displayed_pixels_and_presentation_commit_once_and_replay_together() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
@@ -7359,8 +7459,10 @@ mod tests {
         };
         // Everything the header can hold at once: a thought the mural does not show and that can
         // be undone, artwork to hide, the other sessions, and a name too long to sit beside them.
+        // A plan to ask for adds nothing here: it is asked for on the stage.
         let widths = |size| {
             let mut rt = runtime(size);
+            let _planner = builder(&mut rt.state);
             let (send, _requests) = std::sync::mpsc::channel();
             let (_responses, receive) = std::sync::mpsc::channel();
             rt.state.gallery.worker = Some(generated_art::Worker { send, receive });
@@ -7390,6 +7492,7 @@ mod tests {
             });
             rt.frame(1.0);
             rt.frame(1.0);
+            assert!(rt.find("build-plan").is_some());
             let mut all = row(&rt, &["art-compose", "art-style", "undo", "toggle-story"]);
             click(&mut rt, "art-compose");
             rt.frame(1.0);
@@ -8275,5 +8378,2230 @@ mod tests {
         s.read_only = true;
         s.drop_files(std::slice::from_ref(&source));
         assert!(requests.try_recv().is_err() && s.reading.is_empty());
+    }
+    type Asks = std::sync::mpsc::Receiver<tacit::expert::worker::Request>;
+    type Tells = std::sync::mpsc::Sender<tacit::expert::worker::Response>;
+    /// A builder whose requests the test reads and answers by hand.
+    fn builder(s: &mut State) -> (Asks, Tells) {
+        let (send, requests) = std::sync::mpsc::channel();
+        let (responses, receive) = std::sync::mpsc::channel();
+        s.builder = Some(tacit::expert::worker::Worker { send, receive });
+        (requests, responses)
+    }
+    /// A part as an expert sends it: these edits, with every thought numbered below `seen`
+    /// read.
+    fn part(ops: serde_json::Value, seen: u64) -> tacit::expert::worker::Outcome {
+        tacit::expert::worker::Outcome::Built(tacit::expert::Part {
+            ops: serde_json::from_value(ops).unwrap(),
+            seen,
+            ..Default::default()
+        })
+    }
+    /// A first plan from the six thoughts of the demo, in the two parts it is built in.
+    fn first_plan() -> Vec<tacit::expert::worker::Outcome> {
+        let opening = serde_json::json!([
+            {"op": "title", "title": "Fewer, better meetings"},
+            {"op": "add", "id": "fewer", "kind": "goal",
+                "label": "Halve the time spent in meetings", "cites": [1]},
+        ]);
+        let rest = serde_json::json!([
+            {"op": "add", "id": "owners", "kind": "task", "parent": "fewer",
+                "label": "Name one owner for each decision",
+                "attrs": {"owner": "Dana", "due": "2026-11-20"}, "cites": [4]},
+            {"op": "ask", "id": "who", "about": ["owners"],
+                "text": "Who names the owners?", "cites": [4]},
+        ]);
+        vec![part(opening, 4), part(rest, 7)]
+    }
+    /// Presses the ask with this key and answers as its expert would: these parts, and then
+    /// the end.
+    fn answered(
+        rt: &mut Runtime<State>,
+        key: &str,
+        (requests, responses): &(Asks, Tells),
+        parts: Vec<tacit::expert::worker::Outcome>,
+    ) -> tacit::expert::worker::Request {
+        use tacit::expert::worker::{Outcome, Response};
+        click(rt, key);
+        let asked = requests.try_recv().expect("a build was asked for");
+        let done = Outcome::Done {
+            failure: None,
+            spent: String::new(),
+        };
+        for outcome in parts.into_iter().chain([done]) {
+            let job = asked.job;
+            responses.send(Response { job, outcome }).unwrap();
+        }
+        rt.frame(2.0);
+        rt.frame(2.1);
+        asked
+    }
+    /// Asks for the plan and answers as the planner would: these parts, and then the end.
+    fn plan(
+        rt: &mut Runtime<State>,
+        planner: &(Asks, Tells),
+        parts: Vec<tacit::expert::worker::Outcome>,
+    ) -> tacit::expert::worker::Request {
+        answered(rt, "build-plan", planner, parts)
+    }
+    /// Asks for the process and answers as the designer would: these parts, and then the end.
+    fn process(
+        rt: &mut Runtime<State>,
+        designer: &(Asks, Tells),
+        parts: Vec<tacit::expert::worker::Outcome>,
+    ) -> tacit::expert::worker::Request {
+        answered(rt, "build-process", designer, parts)
+    }
+    /// A first process from the six thoughts of the demo, in one part.
+    fn first_process() -> Vec<tacit::expert::worker::Outcome> {
+        let ops = serde_json::json!([
+            {"op": "title", "title": "Deciding in a meeting"},
+            {"op": "add", "id": "raised", "kind": "trigger", "label": "A decision is raised",
+                "cites": [1]},
+            {"op": "add", "id": "decide", "kind": "step", "label": "Decide it in the meeting",
+                "attrs": {"role": "Chair"}, "cites": [2]},
+            {"op": "add", "id": "decided", "kind": "outcome",
+                "label": "The decision is written down", "cites": [3]},
+            {"op": "link", "from": "raised", "to": "decide", "kind": "then"},
+            {"op": "link", "from": "decide", "to": "decided", "kind": "then"},
+        ]);
+        vec![part(ops, 7)]
+    }
+    /// Whether these words are on screen.
+    fn shows(rt: &Runtime<State>, words: &str) -> bool {
+        let elements = rt.elements();
+        let mut texts = elements.iter().filter(|e| !e.exiting);
+        texts.any(|e| e.text.as_deref().is_some_and(|text| text.contains(words)))
+    }
+    fn say(rt: &mut Runtime<State>, words: &str) {
+        click(rt, "thought-input");
+        press(rt, Key::Text(words.into()));
+        press(rt, Key::Enter);
+    }
+    #[test]
+    fn a_plan_is_built_when_asked_and_read_in_place_of_the_map() {
+        use tacit::expert::worker::{Outcome, Response};
+        let mut rt = runtime((1280.0, 860.0));
+        // With nobody to build it, nothing offers a plan.
+        assert!(rt.find("artifacts").is_none());
+        let (requests, responses) = builder(&mut rt.state);
+        rt.invalidate();
+        let before = rt.state.projection.session.clone();
+        click(&mut rt, "build-plan");
+        // The plan takes the map's place at once. The dock stays, for what is said next.
+        assert!(rt.find("artifact").is_some() && rt.find("map").is_none());
+        assert!(rt.find("thought-input").is_some());
+        let asked = requests.try_recv().unwrap();
+        assert_eq!(asked.expert.id, "planner");
+        assert!(asked.session == before && asked.current.is_none());
+        assert!(asked.calendar.today.is_some());
+        assert!(rt.find("artifact-progress").is_some() && rt.find("artifact-doing").is_some());
+        assert!(rt.find("build-plan").is_none() && rt.find("undo").is_none());
+        // One build at a time: asking again asks nothing.
+        rt.state.build(asked.expert);
+        assert!(requests.try_recv().is_err());
+
+        let job = asked.job;
+        let tell = |outcome| responses.send(Response { job, outcome }).unwrap();
+        // What some other build finished is not this one's.
+        let stale = part(serde_json::json!([{"op": "title", "title": "Stale"}]), 3);
+        let stale = Response {
+            job: job + 7,
+            outcome: stale,
+        };
+        responses.send(stale).unwrap();
+        tell(Outcome::Doing("Reading part 1 of 2".into()));
+        rt.frame(2.0);
+        rt.frame(2.1);
+        assert!(shows(&rt, "Reading part 1 of 2…"));
+        assert!(rt.state.artifact(asked.expert).is_none());
+        // Each part is in the plan as soon as it is finished.
+        let mut parts = first_plan();
+        tell(parts.remove(0));
+        rt.frame(3.0);
+        rt.frame(3.1);
+        assert!(rt.find("node-fewer").is_some() && rt.find("artifact-progress").is_some());
+        tell(parts.remove(0));
+        tell(Outcome::Done {
+            failure: None,
+            spent: "2 model calls and 900 tokens, $0.0021".into(),
+        });
+        rt.frame(4.0);
+        rt.frame(4.1);
+        assert!(rt.find("artifact-progress").is_none() && rt.find("artifact-doing").is_none());
+        assert!(rt.find("node-owners").is_some() && rt.find("question-who").is_some());
+        assert!(shows(&rt, "Fewer, better meetings") && shows(&rt, "$0.0021"));
+        assert!(shows(&rt, "owner Dana · due 20 Nov 2026"));
+        let built = rt.state.artifact(asked.expert).unwrap();
+        assert_eq!(
+            (built.nodes.len(), built.questions.len(), built.seen),
+            (2, 1, 7)
+        );
+        // Everything said has been read, so nothing offers to read it again.
+        assert!(rt.find("build-plan").is_none() && rt.find("artifact-behind").is_none());
+        // The map is untouched, and the two are one press apart.
+        assert_eq!(rt.state.projection.session, before);
+        click(&mut rt, "view-map");
+        assert!(rt.find("map").is_some() && rt.find("artifact").is_none());
+        assert!(rt.find("build-plan").is_none());
+        click(&mut rt, "view-plan");
+        assert!(rt.find("artifact").is_some() && rt.find("map").is_none());
+    }
+    #[test]
+    fn talking_more_updates_a_plan_and_undo_takes_back_one_build() {
+        let mut rt = runtime((1280.0, 860.0));
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        let expert = plan(&mut rt, &planner, first_plan()).expert;
+        let first = rt.state.artifact(expert).cloned().unwrap();
+        // The map's undo is the map's: a thought taken back there leaves the plan as it was,
+        // and with nothing new to read.
+        click(&mut rt, "view-map");
+        say(&mut rt, "One more idea");
+        assert_eq!(rt.state.projection.session.thoughts.len(), 7);
+        click(&mut rt, "undo");
+        assert_eq!(rt.state.projection.session.thoughts.len(), 6);
+        assert_eq!(rt.state.artifact(expert), Some(&first));
+        click(&mut rt, "view-plan");
+        assert!(rt.find("build-plan").is_none() && rt.find("artifact-behind").is_none());
+
+        // What is said under the plan leaves it behind, and an update reads only that.
+        say(&mut rt, "Sam will run the server audit");
+        let said = rt.state.projection.session.clone();
+        assert!(rt.find("artifact-behind").is_some());
+        let more = serde_json::json!([
+            {"op": "add", "id": "audit", "kind": "task", "parent": "fewer",
+                "label": "Audit the servers", "attrs": {"owner": "Sam"}, "cites": [8]},
+        ]);
+        let update = plan(&mut rt, &planner, vec![part(more, 9)]);
+        assert_eq!(update.current.as_ref(), Some(&first));
+        assert_eq!(update.session, said);
+        assert_eq!(rt.state.artifact(expert).unwrap().nodes.len(), 3);
+        assert!(rt.find("build-plan").is_none() && rt.find("artifact-behind").is_none());
+
+        // One undo takes back the update. What was said stays said, so the plan is behind.
+        click(&mut rt, "undo");
+        assert_eq!(rt.state.artifact(expert), Some(&first));
+        assert_eq!(rt.state.projection.session, said);
+        assert!(rt.find("artifact-behind").is_some() && rt.find("build-plan").is_some());
+        // The next takes back the first build whole, both of its parts. Nothing is left to
+        // read, so the map is back.
+        click(&mut rt, "undo");
+        assert!(rt.state.artifact(expert).is_none());
+        assert!(rt.find("map").is_some() && rt.find("artifact").is_none());
+        assert!(rt.find("build-plan").is_some() && rt.find("view-plan").is_none());
+        assert_eq!(rt.state.projection.session, said);
+        // And undo is the map's again.
+        click(&mut rt, "undo");
+        assert_eq!(rt.state.projection.session.thoughts.len(), 6);
+    }
+    #[test]
+    fn a_build_that_stops_short_says_why_and_keeps_what_it_finished() {
+        use tacit::expert::worker::{Outcome, Response};
+        let mut rt = runtime((1280.0, 860.0));
+        let (requests, responses) = builder(&mut rt.state);
+        rt.invalidate();
+        // Nothing was finished: the reason stands where the plan would be, and there is
+        // nothing to take back.
+        click(&mut rt, "build-plan");
+        let asked = requests.try_recv().unwrap();
+        let outcome = Outcome::Done {
+            failure: Some("The planner needs OpenRouter".into()),
+            spent: String::new(),
+        };
+        let job = asked.job;
+        responses.send(Response { job, outcome }).unwrap();
+        rt.frame(2.0);
+        rt.frame(2.1);
+        assert!(rt.find("artifact-failure").is_some() && rt.find("artifact-progress").is_none());
+        assert!(shows(&rt, "The planner needs OpenRouter"));
+        assert!(rt.state.artifact(asked.expert).is_none() && rt.find("undo").is_none());
+
+        // Asking again is offered beside the reason, and puts the reason away.
+        click(&mut rt, "build-plan");
+        let again = requests.try_recv().unwrap();
+        assert!(again.job != job && rt.find("artifact-failure").is_none());
+        // This time one part is finished before the model gives out.
+        let job = again.job;
+        let outcome = first_plan().remove(0);
+        responses.send(Response { job, outcome }).unwrap();
+        let outcome = Outcome::Done {
+            failure: Some("The planner is unavailable".into()),
+            spent: "1 model call and 400 tokens, $0.0010".into(),
+        };
+        responses.send(Response { job, outcome }).unwrap();
+        rt.frame(3.0);
+        rt.frame(3.1);
+        assert!(rt.find("artifact-failure").is_some() && rt.find("node-fewer").is_some());
+        assert_eq!(rt.state.artifact(again.expert).unwrap().seen, 4);
+        // The rest is still to read, and what was kept can be taken back.
+        assert!(rt.find("build-plan").is_some());
+        click(&mut rt, "undo");
+        assert!(rt.state.artifact(again.expert).is_none() && rt.find("map").is_some());
+
+        // A builder that is gone says so, once, and then nothing offers to build.
+        drop(requests);
+        click(&mut rt, "build-plan");
+        assert!(rt.state.builder.is_none() && rt.find("artifact-progress").is_none());
+        assert!(shows(&rt, "The planner has stopped"));
+        assert!(rt.find("build-plan").is_none());
+    }
+    #[test]
+    fn a_part_the_plan_cannot_take_ends_the_build_and_harms_nothing() {
+        use std::sync::atomic::Ordering;
+        use tacit::expert::worker::Response;
+        let mut rt = runtime((1280.0, 860.0));
+        let (requests, responses) = builder(&mut rt.state);
+        rt.invalidate();
+        click(&mut rt, "build-plan");
+        let asked = requests.try_recv().unwrap();
+        let orphan = serde_json::json!([
+            {"op": "add", "id": "lost", "kind": "task", "parent": "nowhere",
+                "label": "Belongs to nothing", "cites": [2]},
+        ]);
+        let mut parts = first_plan();
+        // A good part, one that fits nowhere, and one sent before the builder heard to stop.
+        for outcome in [parts.remove(0), part(orphan, 5), parts.remove(0)] {
+            let job = asked.job;
+            responses.send(Response { job, outcome }).unwrap();
+        }
+        rt.frame(2.0);
+        rt.frame(2.1);
+        assert!(
+            asked.stop.load(Ordering::Relaxed),
+            "nothing more is asked of the model"
+        );
+        assert!(rt.find("artifact-failure").is_some() && rt.find("artifact-progress").is_none());
+        assert!(shows(&rt, "The plan refused a change"));
+        // The session can still be edited, and the part before it is kept.
+        assert!(!rt.state.read_only);
+        let built = rt.state.artifact(asked.expert).unwrap();
+        assert_eq!((built.nodes.len(), built.seen), (1, 4));
+    }
+    #[test]
+    fn a_plan_is_built_only_where_it_can_be_kept_and_read_wherever_it_is() {
+        use tacit::timeline::Journal;
+        // Nothing said: nothing to plan.
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::empty();
+        let _nobody = builder(&mut rt.state);
+        rt.invalidate();
+        rt.frame(0.1);
+        assert!(rt.state.can_build() && rt.find("build-plan").is_none());
+
+        // A plan built in a session that is kept is in its journal, part by part.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let mut rt = runtime((1280.0, 860.0));
+        let session = rt.state.projection.session.clone();
+        rt.state.journal = Some(Journal::open(&path, session).unwrap());
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        let expert = plan(&mut rt, &planner, first_plan()).expert;
+        let built = rt.state.artifact(expert).cloned().unwrap();
+        let kept = Journal::read(&path).unwrap();
+        assert_eq!(kept.projection.artifacts.get(expert.artifact), Some(&built));
+        let changes = kept.entries.iter().flat_map(|entry| entry.event.leaves());
+        let parts =
+            changes.filter(|event| matches!(event, tacit::timeline::Event::ArtifactChanged { .. }));
+        assert_eq!(parts.count(), 2);
+
+        // While the session replays, the plan is neither shown nor offered.
+        click(&mut rt, "view-map");
+        rt.state.toggle_replay();
+        assert!(rt.state.replay.is_some());
+        rt.invalidate();
+        rt.frame(1.0);
+        assert!(rt.find("artifacts").is_none());
+        rt.state.open_artifact(expert);
+        rt.state.build(expert);
+        assert!(rt.state.reading_artifact().is_none() && planner.0.try_recv().is_err());
+        rt.state.toggle_replay();
+        assert!(rt.state.replay.is_none());
+        rt.invalidate();
+        rt.frame(1.0);
+
+        // A session that cannot be edited still reads its plan, and builds nothing.
+        say(&mut rt, "Sam will run the server audit");
+        click(&mut rt, "view-plan");
+        assert!(rt.find("build-plan").is_some());
+        rt.state.read_only = true;
+        rt.invalidate();
+        rt.frame(1.0);
+        assert!(rt.find("artifact").is_some() && rt.find("node-owners").is_some());
+        assert!(rt.find("build-plan").is_none() && rt.find("undo").is_none());
+        rt.state.build(expert);
+        rt.state.undo();
+        assert!(planner.0.try_recv().is_err());
+        assert_eq!(rt.state.artifact(expert), Some(&built));
+        // So does one with nobody to build.
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::plan_demo();
+        rt.state.close_artifact();
+        rt.invalidate();
+        rt.frame(0.1);
+        assert!(rt.find("build-plan").is_none());
+        click(&mut rt, "view-plan");
+        assert!(rt.find("artifact").is_some() && rt.find("build-plan").is_none());
+    }
+    #[test]
+    fn a_build_waits_for_what_was_just_said_and_starts_without_taking_the_screen() {
+        let mut rt = runtime((1280.0, 860.0));
+        let (requests, _responses) = builder(&mut rt.state);
+        // A recording is still being split into thoughts.
+        rt.state.pending_recordings.insert(1);
+        rt.invalidate();
+        click(&mut rt, "build-plan");
+        assert!(requests.try_recv().is_err());
+        assert!(rt.find("artifact-progress").is_some());
+        assert!(shows(&rt, "Hearing the last of what was said…"));
+        // Meanwhile the map is read again, and one more thing is said.
+        click(&mut rt, "view-map");
+        say(&mut rt, "Sam will run the server audit");
+        assert!(rt.find("map").is_some() && requests.try_recv().is_err());
+        rt.state.pending_recordings.clear();
+        rt.frame(2.0);
+        rt.frame(2.1);
+        // The build reads the conversation as it is when the wait ends, and the map stays.
+        let asked = requests.try_recv().unwrap();
+        assert_eq!(asked.session, rt.state.projection.session);
+        assert_eq!(asked.session.thoughts.len(), 7);
+        assert!(rt.find("map").is_some() && rt.find("artifact").is_none());
+        // Its tab over the map says it is under way, and is the way to watch it.
+        assert!(rt.find("artifact-progress").is_some());
+        click(&mut rt, "view-plan");
+        assert!(rt.find("artifact").is_some() && rt.find("artifact-doing").is_some());
+        // A session cannot be replayed while a plan is being built into it.
+        assert!(!rt.state.can_play_session());
+    }
+    #[test]
+    fn a_plan_is_left_out_of_the_recording_and_escape_steps_out_of_it() {
+        // What is read is no part of the session, so the plan is not recorded with it.
+        let mut s = State::plan_demo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        s.journal = Some(tacit::timeline::Journal::open(&path, Session::default()).unwrap());
+        assert!(s.reading_artifact().is_some() && !s.capturing_pixels());
+        s.close_artifact();
+        assert!(s.capturing_pixels());
+
+        // Escape first puts away the words a task rests on, and then leaves for the map.
+        let mut rt = reader();
+        rt.state.projection = State::plan_demo().projection;
+        rt.invalidate();
+        click(&mut rt, "view-plan");
+        rt.state.pick("one-owner");
+        rt.invalidate();
+        rt.frame(1.0);
+        assert!(rt.find("sources-one-owner").is_some());
+        press(&mut rt, Key::Escape);
+        assert!(rt.find("sources-one-owner").is_none() && rt.find("artifact").is_some());
+        press(&mut rt, Key::Escape);
+        assert!(rt.find("map").is_some() && rt.find("artifact").is_none());
+        // The plan and the knowledge room take each other's place.
+        click(&mut rt, "view-plan");
+        click(&mut rt, "knowledge");
+        assert!(rt.find("room").is_some() && rt.find("artifact").is_none());
+        assert!(rt.find("artifacts").is_none());
+        press(&mut rt, Key::Escape);
+        assert!(rt.find("map").is_some());
+        rt.state.open_room();
+        rt.state.open_artifact(&tacit::expert::planner::PLANNER);
+        rt.frame(1.0);
+        assert!(rt.find("artifact").is_some() && rt.find("room").is_none());
+    }
+    #[test]
+    fn a_plan_shows_the_words_each_part_of_it_rests_on() {
+        let mut rt = runtime((1280.0, 860.0));
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        let parts = serde_json::json!([
+            {"op": "add", "id": "fewer", "kind": "goal",
+                "label": "Halve the time spent in meetings", "cites": [1]},
+            {"op": "add", "id": "prepare", "kind": "phase", "parent": "fewer",
+                "label": "Before the first week"},
+            {"op": "add", "id": "owners", "kind": "task", "parent": "prepare",
+                "label": "Name one owner for each decision", "cites": [2, 4]},
+            {"op": "add", "id": "rooms", "kind": "task", "parent": "prepare",
+                "label": "Book smaller rooms"},
+            {"op": "ask", "id": "who", "about": ["owners", "rooms"],
+                "text": "Who names the owners?", "cites": [4]},
+        ]);
+        let expert = plan(&mut rt, &planner, vec![part(parts, 7)]).expert;
+        // Nobody said the last task: it is marked as the planner's own. A phase gathers what
+        // is under it, and needs nobody's words.
+        assert!(shows(&rt, "assumed") && !shows(&rt, "source removed"));
+        let said = tacit::expert::said(&rt.state.projection.session);
+        let (second, fourth) = (said[&2].to_owned(), said[&4].to_owned());
+        click(&mut rt, "node-owners");
+        assert!(rt.find("sources-owners").is_some());
+        assert!(shows(&rt, &format!("#2 “{second}”")) && shows(&rt, &format!("#4 “{fourth}”")));
+        assert!(shows(&rt, "? Who names the owners?"));
+        // One node's sources at a time, and a second press puts them away.
+        click(&mut rt, "node-rooms");
+        assert!(rt.find("sources-owners").is_none() && rt.find("sources-rooms").is_some());
+        assert!(shows(&rt, "The planner assumed it."));
+        click(&mut rt, "node-prepare");
+        assert!(shows(&rt, "This gathers what is under it."));
+        click(&mut rt, "node-prepare");
+        assert!(rt.find("sources-prepare").is_none() && rt.state.desk.picked.is_none());
+
+        // Words taken off the map are shown as removed, and what rested on them alone
+        // says so. That is something an update can mend.
+        assert!(rt.find("build-plan").is_none());
+        for id in [1, 2] {
+            rt.state.selected = Some(id);
+            rt.state.remove_selected();
+        }
+        rt.state.pick("owners");
+        rt.invalidate();
+        rt.frame(3.0);
+        assert!(shows(&rt, &format!("#2 “{second}” · since removed")));
+        assert!(shows(&rt, &format!("#4 “{fourth}”")) && !shows(&rt, &format!("#4 “{fourth}” ·")));
+        assert!(shows(&rt, "source removed") && rt.find("artifact-behind").is_some());
+        assert!(rt.find("build-plan").is_some());
+        assert_eq!(rt.state.artifact(expert).unwrap().nodes.len(), 4);
+    }
+    #[test]
+    fn an_expert_is_asked_with_the_knowledge_base_as_it_stands() {
+        use tacit::knowledge::Library;
+        let mut rt = runtime((1280.0, 860.0));
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        // With no notes kept, a plan is built without any.
+        let first = plan(&mut rt, &planner, first_plan());
+        assert!(first.knowledge.is_none());
+        // A note filed since goes with the next turn, an update and an instruction alike.
+        let library = Library::of(vec![noted("one-owner", "One owner per decision")]);
+        rt.state.library = Some(std::sync::Arc::new(library));
+        rt.invalidate();
+        let knows = |asked: &tacit::expert::worker::Request| {
+            let known = asked.knowledge.as_ref().expect("the turn is informed");
+            known.get("one-owner").is_some()
+        };
+        say(&mut rt, "Sam will run the server audit");
+        let more = serde_json::json!([
+            {"op": "add", "id": "audit", "kind": "task", "parent": "fewer",
+                "label": "Audit the servers", "attrs": {"owner": "Sam"}, "cites": [8]},
+        ]);
+        assert!(knows(&plan(&mut rt, &planner, vec![part(more, 9)])));
+        assert!(knows(&direct(&mut rt, &planner, "Give the audit two days")));
+    }
+    #[test]
+    fn a_plan_names_the_notes_of_the_users_that_it_follows() {
+        use tacit::knowledge::Library;
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = runtime((1280.0, 860.0));
+        let planner = builder(&mut rt.state);
+        let library = Library::of(vec![noted("one-owner", "One owner per decision")]);
+        rt.state.library = Some(std::sync::Arc::new(library));
+        rt.invalidate();
+        let parts = serde_json::json!([
+            {"op": "title", "title": "Fewer, better meetings"},
+            {"op": "add", "id": "fewer", "kind": "goal",
+                "label": "Halve the time spent in meetings", "cites": [1]},
+            {"op": "add", "id": "owners", "kind": "task", "parent": "fewer",
+                "label": "Name one owner for each decision", "follows": ["one-owner"]},
+            {"op": "add", "id": "agenda", "kind": "task", "parent": "fewer",
+                "label": "Send an agenda a day ahead", "cites": [4], "follows": ["one-owner"]},
+            {"op": "ask", "id": "who", "about": ["owners"],
+                "text": "Who names the owners?", "follows": ["one-owner"]},
+        ]);
+        let expert = plan(&mut rt, &planner, vec![part(parts, 7)]).expert;
+        // Nobody said the first task: a note of the user's calls for it. It is marked so, and
+        // not as the planner's own. What was said as well has no mark.
+        assert!(reads(&rt, "node-owners", "from a note") && !shows(&rt, "assumed"));
+        assert!(!reads(&rt, "node-agenda", "from a note"));
+        // The note is named as the user filed it: by its title.
+        let title = "“One owner per decision”";
+        let called = |note: &str| format!("Called for by your note {note}");
+        let follows = |note: &str| format!("Follows your note {note}");
+        assert!(reads(&rt, "question-who", &called(title)));
+        click(&mut rt, "node-owners");
+        assert!(reads(&rt, "sources-owners", &follows(title)));
+        let unsaid = "Nobody said this: your notes call for it.";
+        assert!(reads(&rt, "sources-owners", unsaid));
+        click(&mut rt, "node-agenda");
+        let fourth = tacit::expert::said(&rt.state.projection.session)[&4].to_owned();
+        assert!(reads(&rt, "sources-agenda", &format!("#4 “{fourth}”")));
+        assert!(reads(&rt, "sources-agenda", &follows(title)) && !shows(&rt, unsaid));
+        // The file the plan is saved as names it too.
+        let save = |rt: &mut Runtime<State>, name: &str| {
+            click(rt, "export-artifact");
+            rt.resolve_file_dialog(Some(dir.path().join(name))).unwrap();
+            rt.frame(3.0);
+            std::fs::read_to_string(dir.path().join(name)).unwrap()
+        };
+        let task = "  - **Task:** Name one owner for each decision";
+        let saved = save(&mut rt, "kept.md");
+        assert!(
+            saved.contains(&format!("{task} · *follows {title}*\n")),
+            "{saved}"
+        );
+
+        // A note the user no longer keeps is named as it was followed.
+        rt.state.library = Some(std::sync::Arc::new(Library::of(vec![])));
+        rt.invalidate();
+        rt.frame(4.0);
+        let gone = "[one-owner], which you no longer keep";
+        assert!(reads(&rt, "sources-agenda", &follows(gone)));
+        assert!(reads(&rt, "question-who", &called(gone)));
+        assert!(reads(&rt, "node-owners", "from a note"));
+        let saved = save(&mut rt, "gone.md");
+        assert!(
+            saved.contains(&format!("{task} · *follows a note*\n")),
+            "{saved}"
+        );
+        // With no knowledge base open, all that is known of the note is what it was called.
+        rt.state.library = None;
+        rt.invalidate();
+        rt.frame(5.0);
+        assert!(reads(&rt, "sources-agenda", &follows("[one-owner]")));
+        assert!(reads(&rt, "question-who", &called("[one-owner]")));
+        assert!(!shows(&rt, "no longer keep"));
+        assert_eq!(rt.state.artifact(expert).unwrap().nodes.len(), 3);
+    }
+    #[test]
+    fn the_plan_in_the_demo_is_built_whole_from_what_its_conversation_says() {
+        let s = State::plan_demo();
+        let expert = &tacit::expert::planner::PLANNER;
+        let built = s.artifact(expert).unwrap();
+        assert_eq!(
+            (built.nodes.len(), built.links.len(), built.questions.len()),
+            (6, 1, 3)
+        );
+        // Every node rests on words that are still in the conversation, and all of it is read.
+        let said = tacit::expert::said(&s.projection.session);
+        let cited = built.nodes.iter().flat_map(|node| &node.cites);
+        assert!(cited.clone().count() > 0 && cited.clone().all(|id| said.contains_key(id)));
+        assert!(!tacit::expert::stale(built, &s.projection.session));
+        assert!(tacit::expert::findings(expert, built, &s.projection.session).is_empty());
+        assert_eq!(s.desk.picked.as_deref(), Some("one-owner"));
+    }
+    /// Where the element with this key is drawn.
+    fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+        let elements = rt.elements();
+        let mut shown = elements.iter().filter(|e| !e.exiting);
+        let found = shown.find(|e| e.key.as_deref() == Some(key));
+        found.unwrap_or_else(|| panic!("missing {key}")).rect
+    }
+    /// What is on screen inside the element with this key.
+    fn within(rt: &Runtime<State>, key: &str) -> Vec<rune::ElementInfo> {
+        let elements = rt.elements();
+        let mut shown = elements.iter().filter(|e| !e.exiting);
+        let found = shown.find(|e| e.key.as_deref() == Some(key));
+        let under = format!("{}/", found.unwrap_or_else(|| panic!("missing {key}")).path);
+        let inside = elements.iter().filter(|e| !e.exiting);
+        inside
+            .filter(|e| e.path.starts_with(&under))
+            .cloned()
+            .collect()
+    }
+    /// Whether these words are on screen inside the element with this key.
+    fn reads(rt: &Runtime<State>, key: &str, words: &str) -> bool {
+        let inside = within(rt, key);
+        let mut texts = inside.iter().filter_map(|e| e.text.as_deref());
+        texts.any(|text| text.contains(words))
+    }
+    /// The output an artifact is read in, by the key of its tab.
+    fn chosen(rt: &Runtime<State>) -> Vec<String> {
+        let elements = rt.elements();
+        let tabs = elements.iter().filter(|e| e.item_selected && !e.exiting);
+        let keys = tabs.filter_map(|e| e.key.clone());
+        keys.filter(|key| key.starts_with("output-")).collect()
+    }
+    #[test]
+    fn a_plan_is_read_as_a_table_and_on_a_timeline_and_no_model_is_asked_again() {
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::plan_demo();
+        let (requests, _responses) = builder(&mut rt.state);
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.frame(0.2);
+        let before = rt.state.projection.clone();
+        // First the outline: all that is in the plan, the open questions, and the words the
+        // picked task rests on.
+        for key in [
+            "node-fewer-meetings",
+            "node-left-out",
+            "question-hybrid-days",
+        ] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        assert!(rt.find("sources-one-owner").is_some());
+        assert!(rt.find("table").is_none() && rt.find("timeline").is_none());
+
+        // The tasks as a table: a row for each task, and for nothing else.
+        click(&mut rt, "output-1");
+        assert!(rt.find("table").is_some() && rt.find("node-fewer-meetings").is_none());
+        for task in ["one-owner", "gather-input", "audit-servers"] {
+            assert!(rt.find(&format!("row-{task}")).is_some(), "{task}");
+        }
+        assert!(rt.find("row-left-out").is_none() && rt.find("row-fewer-meetings").is_none());
+        // Each value stands under the name of its column, and a day reads as a day.
+        let left = |rt: &Runtime<State>, words: &str| {
+            let cells = within(rt, "table");
+            let cell = cells.iter().find(|e| e.text.as_deref() == Some(words));
+            cell.unwrap_or_else(|| panic!("missing {words}")).rect[0]
+        };
+        for (column, value) in [
+            ("Owner", "Dana"),
+            ("Owner", "Sam"),
+            ("Start", "23 Nov 2026"),
+            ("Due", "20 Nov 2026"),
+            ("Due", "4 Dec 2026"),
+            ("Effort", "2 days"),
+        ] {
+            let (head, cell) = (left(&rt, column), left(&rt, value));
+            assert!((head - cell).abs() < 0.5, "{value} is not under {column}");
+        }
+        assert!(left(&rt, "Owner") < left(&rt, "Start") && left(&rt, "Start") < left(&rt, "Due"));
+        // The task that was picked is still the one whose sources are read. The questions are
+        // counted in every view and listed with the outline.
+        assert!(rt.find("sources-one-owner").is_some());
+        assert!(rt.find("question-hybrid-days").is_none() && shows(&rt, "3 open questions"));
+
+        // The same plan on a timeline: a bar from a task's first day through its last, and a
+        // marker on the day of a task that has only the one.
+        click(&mut rt, "output-2");
+        assert!(rt.find("timeline").is_some() && rt.find("table").is_none());
+        let track = rect(&rt, "timeline-arrows");
+        let (bar, mark) = (rect(&rt, "bar-gather-input"), rect(&rt, "mark-one-owner"));
+        // Fifteen days share the track, 20 November to 4 December. The bar holds the last
+        // twelve and the marker stands in the middle of the first, in the lane above.
+        let day = track[2] / 15.0;
+        assert!((bar[0] - (track[0] + 3.0 * day)).abs() < 1.0);
+        assert!((bar[2] - 12.0 * day).abs() < 1.0);
+        assert!((mark[0] + mark[2] / 2.0 - (track[0] + day / 2.0)).abs() < 1.0);
+        assert!(mark[1] < bar[1]);
+        assert!(reads(&rt, "row-one-owner", "Task  due 20 Nov 2026"));
+        assert!(reads(
+            &rt,
+            "row-gather-input",
+            "Task  23 Nov – 4 Dec 2026  1 question"
+        ));
+        // A task with no day is listed apart, and why. Nothing here begins too early.
+        assert!(reads(&rt, "apart-audit-servers", "No dates"));
+        assert!(rt.find("row-audit-servers").is_none());
+        let keyed = |rt: &Runtime<State>, begins: &str| {
+            let elements = rt.elements();
+            let mut keys = elements.iter().filter_map(|e| e.key.as_deref());
+            keys.any(|key| key.starts_with(begins))
+        };
+        assert!(!keyed(&rt, "early-") && !keyed(&rt, "loose-"));
+        // A lane cannot grow, so the picked task is read in full under the chart.
+        let chart = rect(&rt, "timeline");
+        assert!(rect(&rt, "node-one-owner")[1] >= chart[1] + chart[3]);
+        assert!(rt.find("sources-one-owner").is_some());
+        // A press on a lane picks it, on its bar and under the arrows too: they lie over the
+        // lanes and are only drawn.
+        let over = within(&rt, "timeline");
+        let mut drawn = over.iter().filter(|e| e.inert);
+        assert!(drawn.any(|e| e.key.as_deref() == Some("timeline-arrows")));
+        let (x, y) = rt.find("row-gather-input").unwrap();
+        assert!(bar[0] < x && x < bar[0] + bar[2] && bar[1] < y && y < bar[1] + bar[3]);
+        click(&mut rt, "row-gather-input");
+        assert_eq!(rt.state.desk.picked.as_deref(), Some("gather-input"));
+        assert!(rt.find("sources-gather-input").is_some());
+        assert!(rt.find("sources-one-owner").is_none());
+
+        // The risks are a table of their own. No task is listed there, so none stays picked.
+        click(&mut rt, "output-3");
+        assert!(rt.find("row-left-out").is_some() && rt.find("row-gather-input").is_none());
+        assert!(rt.state.desk.picked.is_none());
+        assert_eq!(chosen(&rt), ["output-3"]);
+        // The view is the one the plan is read in when it is come back to.
+        click(&mut rt, "view-map");
+        assert!(rt.find("map").is_some() && rt.find("artifact").is_none());
+        click(&mut rt, "view-plan");
+        assert!(rt.find("row-left-out").is_some());
+        assert_eq!(chosen(&rt), ["output-3"]);
+
+        // All of it was read from the plan as it stood: nothing was asked and nothing changed.
+        assert!(requests.try_recv().is_err());
+        assert_eq!(rt.state.projection, before);
+    }
+    #[test]
+    fn a_timeline_says_what_it_cannot_draw_and_what_begins_too_early() {
+        let mut rt = runtime((1280.0, 860.0));
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        let ops = serde_json::json!([
+            {"op": "add", "id": "calm", "kind": "goal", "label": "Calmer weeks", "cites": [1]},
+            {"op": "add", "id": "learn", "kind": "phase", "parent": "calm",
+                "label": "Learn what the meetings are for"},
+            {"op": "add", "id": "ask", "kind": "task", "parent": "learn",
+                "label": "Ask the team leads",
+                "attrs": {"start": "2026-11-16", "due": "2026-11-27"}, "cites": [2]},
+            {"op": "add", "id": "rules", "kind": "milestone", "parent": "learn",
+                "label": "Rules agreed", "attrs": {"due": "2026-12-14"}, "cites": [3]},
+            {"op": "add", "id": "train", "kind": "task", "parent": "calm",
+                "label": "Train the facilitators",
+                "attrs": {"start": "2026-12-07", "due": "2026-12-18"}, "cites": [4]},
+            {"op": "add", "id": "audit", "kind": "task", "parent": "calm",
+                "label": "Audit unused servers",
+                "attrs": {"owner": "Sam", "effort": "2 days"}, "cites": [5]},
+            {"op": "add", "id": "offsite", "kind": "task", "parent": "calm",
+                "label": "Book the offsite",
+                "attrs": {"start": "2027-03-10", "due": "2027-03-01"}, "cites": [6]},
+            {"op": "link", "from": "rules", "to": "ask", "kind": "depends_on"},
+            {"op": "link", "from": "train", "to": "rules", "kind": "depends_on"},
+            {"op": "link", "from": "audit", "to": "ask", "kind": "depends_on"},
+            {"op": "link", "from": "ask", "to": "learn", "kind": "depends_on"},
+        ]);
+        plan(&mut rt, &planner, vec![part(ops, 7)]);
+        click(&mut rt, "output-2");
+        // Thirty-three days share the track, 16 November to 18 December. What has its days
+        // stands on them, a lane each in the order of the outline: the first task from the
+        // first day, the milestone on its one day, the last task through the last day.
+        let track = rect(&rt, "timeline-arrows");
+        let day = track[2] / 33.0;
+        let (ask, train) = (rect(&rt, "bar-ask"), rect(&rt, "bar-train"));
+        let rules = rect(&rt, "mark-rules");
+        assert!((ask[0] - track[0]).abs() < 1.0 && (ask[2] - 12.0 * day).abs() < 1.0);
+        assert!((rules[0] + rules[2] / 2.0 - (track[0] + 28.5 * day)).abs() < 1.0);
+        assert!((train[0] - (track[0] + 21.0 * day)).abs() < 1.0);
+        assert!((train[0] + train[2] - (track[0] + track[2])).abs() < 1.0);
+        assert!(ask[1] < rules[1] && rules[1] < train[1]);
+        assert!((track[3] - 3.0 * (train[1] - rules[1])).abs() < 1.0);
+        // The training begins a week before the rules it waits for are agreed. The chart
+        // draws that arrow in another ink, and it is said in words under it.
+        let early = "Train the facilitators begins before Rules agreed is over";
+        assert!(rt.find("early-train-rules").is_some() && shows(&rt, early));
+        assert!(rt.find("early-rules-ask").is_none());
+        // A task with no day, and one whose days cannot both be right, are listed apart with
+        // the reason. What one of them waits for is said with it.
+        assert!(reads(&rt, "apart-audit", "No dates"));
+        assert!(reads(&rt, "apart-audit", "depends on Ask the team leads"));
+        let backwards = "start 10 Mar 2027 is after due 1 Mar 2027";
+        assert!(reads(&rt, "apart-offsite", backwards));
+        for key in ["row-audit", "bar-audit", "row-offsite", "bar-offsite"] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+        // A link to what has no lane cannot be an arrow. It is said in words, once.
+        let loose = "Ask the team leads depends on Learn what the meetings are for";
+        assert!(rt.find("loose-ask-learn").is_some() && shows(&rt, loose));
+        assert!(rt.find("loose-audit-ask").is_none());
+    }
+    #[test]
+    fn a_plan_is_saved_as_the_file_its_view_prints() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::plan_demo();
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.frame(0.2);
+        let before = rt.state.projection.clone();
+        let expert = &tacit::expert::planner::PLANNER;
+        let files = |dir: &std::path::Path| {
+            let entries = std::fs::read_dir(dir).unwrap();
+            let names = entries.map(|entry| entry.unwrap().file_name());
+            let mut names: Vec<String> = names.map(|name| name.into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        let save = |rt: &mut Runtime<State>, path: std::path::PathBuf| {
+            click(rt, "export-artifact");
+            rt.resolve_file_dialog(Some(path)).unwrap();
+            rt.frame(1.0);
+        };
+
+        // The outline is saved as Markdown, under the plan's title.
+        click(&mut rt, "export-artifact");
+        let (kind, options) = rt.file_dialog().unwrap();
+        assert_eq!(kind, rune::FileDialogKind::Save);
+        assert_eq!(options.title, "Save the plan");
+        assert_eq!(
+            options.file_name.as_deref(),
+            Some("Giving the week back.md")
+        );
+        assert_eq!(
+            options.filters,
+            [("Markdown".to_owned(), vec!["md".to_owned()])]
+        );
+        // Choosing nowhere saves nothing and says nothing.
+        let status = rt.state.status.clone();
+        rt.resolve_file_dialog(None).unwrap();
+        rt.frame(1.0);
+        assert!(files(dir.path()).is_empty() && rt.state.status == status);
+        // A name given without an ending gets the one such a file has.
+        save(&mut rt, dir.path().join("plan"));
+        assert_eq!(rt.state.status, "Saved plan.md");
+        let saved = std::fs::read_to_string(dir.path().join("plan.md")).unwrap();
+        let artifact = rt.state.artifact(expert).unwrap();
+        assert_eq!(
+            saved,
+            tacit::output::print(expert, artifact, &expert.views[0], None)
+        );
+        assert!(saved.starts_with("# Giving the week back\n\n## Open questions\n\n- By when"));
+        let task = "  - **Task:** Name one owner for each decision · owner Dana · due 2026-11-20\n";
+        assert!(saved.contains("\n## Work breakdown\n\n") && saved.contains(task));
+
+        // A table is saved as CSV, named for the view as well. It takes the place of a file
+        // that was there, and begins with the mark a spreadsheet reads as UTF-8.
+        click(&mut rt, "output-1");
+        click(&mut rt, "export-artifact");
+        let (_, options) = rt.file_dialog().unwrap();
+        assert_eq!(
+            options.file_name.as_deref(),
+            Some("Giving the week back - Tasks.csv")
+        );
+        assert_eq!(
+            options.filters,
+            [("CSV".to_owned(), vec!["csv".to_owned()])]
+        );
+        let tasks = dir.path().join("tasks.csv");
+        std::fs::write(&tasks, "an older list").unwrap();
+        rt.resolve_file_dialog(Some(tasks.clone())).unwrap();
+        rt.frame(1.0);
+        assert_eq!(rt.state.status, "Saved tasks.csv");
+        let above = "Give meeting time back to the work";
+        let lines = [
+            "\u{feff}Task,Under,Owner,Start,Due,Effort".to_owned(),
+            format!("Name one owner for each decision,{above},Dana,,2026-11-20,"),
+            format!(
+                "Collect updates and input before each meeting,{above},,2026-11-23,2026-12-04,"
+            ),
+            "Audit unused servers,Bring hosting costs back down,Sam,,,2 days".to_owned(),
+            String::new(),
+        ];
+        assert_eq!(std::fs::read_to_string(&tasks).unwrap(), lines.join("\r\n"));
+        // The timeline is saved as the rows it places, with what each waits for.
+        click(&mut rt, "output-2");
+        save(&mut rt, dir.path().join("when.csv"));
+        let when = std::fs::read_to_string(dir.path().join("when.csv")).unwrap();
+        assert!(when.starts_with("\u{feff}Kind,Item,Under,Start,Due,Depends on\r\n"));
+        assert!(when.contains(",2026-11-23,2026-12-04,Name one owner for each decision\r\n"));
+        // Each file is written whole, and nothing is left beside them.
+        assert_eq!(files(dir.path()), ["plan.md", "tasks.csv", "when.csv"]);
+
+        // A file that cannot be put in its place is said, and leaves nothing half written.
+        let held = dir.path().join("held.csv");
+        std::fs::create_dir(&held).unwrap();
+        std::fs::write(held.join("kept.txt"), "kept").unwrap();
+        save(&mut rt, held.clone());
+        let status = &rt.state.status;
+        assert!(status.starts_with("Could not save held.csv: "), "{status}");
+        assert_eq!(
+            files(dir.path()),
+            ["held.csv", "plan.md", "tasks.csv", "when.csv"]
+        );
+        assert_eq!(files(&held), ["kept.txt"]);
+
+        // A session that is only replayed can be taken away as a file too. Saving reads the
+        // plan and changes nothing in it.
+        rt.state.read_only = true;
+        rt.invalidate();
+        save(&mut rt, dir.path().join("again.csv"));
+        assert_eq!(rt.state.status, "Saved again.csv");
+        assert_eq!(rt.state.projection, before);
+    }
+    /// Where the page an artifact is read on stands, in a window this wide. The page scrolls
+    /// one way only, so it must keep to the window: what is too wide for it could not be
+    /// scrolled to, it would push the page past the window's edge.
+    fn page(rt: &Runtime<State>, window: f32) -> [f32; 4] {
+        let page = rect(rt, "artifact-page");
+        assert!(
+            page[0] >= 0.0 && page[0] + page[2] <= window,
+            "{page:?} in {window}"
+        );
+        page
+    }
+    /// The window is given another size, as when its edge is dragged.
+    fn resize(rt: &mut Runtime<State>, size: (f32, f32)) {
+        rt.set_viewport(size, 1.0);
+        rt.frame(5.0);
+        rt.frame(5.1);
+    }
+    #[test]
+    fn every_view_of_a_plan_keeps_inside_the_smallest_window() {
+        let mut rt = runtime((820.0, 640.0));
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        // Words that give a line nowhere to break, and lines with more to say than fits.
+        let unbroken = "Reviewtheweeklyplanningmeeting".repeat(4);
+        let unbroken_risk = "Nobodyreadsthenotesafterwards".repeat(4);
+        let owner = "Whoeverendsupowningtheweeklyplanningmeetingafterthemerger".repeat(5);
+        let impact = "Decisionsaremadeagainwithoutthepeoplewhocarrythemout";
+        let asked = "Whosecalendaristheonethateveryoneelseissupposedtofollowfromnowon".repeat(6);
+        let spoken = "Nobodyknowswhichcalendaristherightoneanymore".repeat(10);
+        let moved = "Move every recurring meeting of the department onto the new shared calendar \
+            and retire the old one";
+        let which = "Which of the two calendars does the department keep?";
+        say(&mut rt, &spoken);
+        let ops = serde_json::json!([
+            {"op": "title", "title": "Calmer weeks"},
+            {"op": "add", "id": "calm", "kind": "goal",
+                "label": "Calmer weeks for the whole department", "cites": [1]},
+            {"op": "add", "id": "long", "kind": "task", "parent": "calm", "label": unbroken,
+                "attrs": {"owner": owner}, "cites": [2]},
+            {"op": "add", "id": "years", "kind": "task", "parent": "calm", "label": moved,
+                "attrs": {"owner": "Dana", "start": "2026-11-23", "due": "2027-03-26",
+                    "effort": "2-3 weeks"},
+                "cites": [3, 7]},
+            {"op": "add", "id": "day", "kind": "milestone", "parent": "calm",
+                "label": "The first week without a status meeting, agreed by every team lead \
+                    in the department",
+                "attrs": {"due": "2026-12-04"}, "cites": [4]},
+            {"op": "add", "id": "once", "kind": "task", "parent": "calm",
+                "label": "Tell everyone",
+                "attrs": {"start": "2026-12-07", "due": "2026-12-07"}},
+            {"op": "add", "id": "gone", "kind": "task", "parent": "calm",
+                "label": "Close the old booking system for good",
+                "attrs": {"start": "2026-12-21", "due": "2027-01-15"}, "cites": [5]},
+            {"op": "add", "id": "unread", "kind": "risk", "parent": "calm",
+                "label": unbroken_risk,
+                "attrs": {"likelihood": "high", "impact": impact, "owner": owner},
+                "cites": [6]},
+            {"op": "add", "id": "bare", "kind": "task", "parent": "calm",
+                "label": "Find a room", "cites": [6]},
+            {"op": "link", "from": "day", "to": "years", "kind": "depends_on"},
+            {"op": "link", "from": "long", "to": "years", "kind": "depends_on"},
+            {"op": "link", "from": "years", "to": "calm", "kind": "depends_on"},
+            {"op": "ask", "id": "which", "about": ["years"], "text": which, "cites": [3]},
+            {"op": "ask", "id": "whose", "about": ["years", "long", "gone"], "text": asked,
+                "cites": [3]},
+        ]);
+        plan(&mut rt, &planner, vec![part(ops, 8)]);
+        // What one task rested on is taken off the map, and another task's sources are read.
+        rt.state.selected = Some(5);
+        rt.state.remove_selected();
+        rt.state.pick("years");
+        rt.invalidate();
+        rt.frame(3.0);
+        assert!(shows(&rt, "source removed") && shows(&rt, "assumed"));
+        assert!(rt.find("artifact-behind").is_some() && rt.find("sources-years").is_some());
+
+        for (index, view) in tacit::expert::planner::PLANNER.views.iter().enumerate() {
+            click(&mut rt, &format!("output-{index}"));
+            let name = view.name;
+            let page = page(&rt, 820.0);
+            let inside = within(&rt, "artifact-page");
+            assert!(inside.len() > 20, "{name} shows {}", inside.len());
+            // Nothing runs past either side of the page.
+            for e in &inside {
+                let [x, _, wide, _] = e.rect;
+                let fits = x >= page[0] - 0.5 && x + wide <= page[0] + page[2] + 0.5;
+                assert!(fits, "{name}: {:?} {:?} {:?}", e.key, e.text, e.rect);
+            }
+            // How tall these words stand, where they are the whole of a text.
+            let tall = |words: &str| {
+                let found = inside.iter().find(|e| e.text.as_deref() == Some(words));
+                found.map(|e| e.rect[3])
+            };
+            // A word too long for its line is broken to fit: it takes more than one line of
+            // its type, which is under twenty points tall. Each view has its own such words.
+            let alone = [
+                unbroken.as_str(),
+                unbroken_risk.as_str(),
+                asked.as_str(),
+                owner.as_str(),
+                impact,
+            ];
+            let stand: Vec<usize> = (0..alone.len())
+                .filter(|at| tall(alone[*at]).is_some())
+                .collect();
+            let expected: &[usize] = match name {
+                "Work breakdown" => &[0, 1, 2],
+                "Tasks" => &[0, 3],
+                "Timeline" => &[0],
+                _ => &[1, 3, 4],
+            };
+            assert_eq!(stand, expected, "{name}");
+            for at in stand.into_iter().filter(|at| *at < 3) {
+                let tall = tall(alone[at]).unwrap_or_default();
+                assert!(tall > 27.0, "{name}: {tall} for {}", alone[at]);
+            }
+            // In a table a value stands as tall as its row. Broken to fit its column, the
+            // long one makes the row taller than the name beside it does.
+            let named = tall(&unbroken).or(tall(&unbroken_risk));
+            if let (Some(value), Some(named)) = (tall(&owner), named) {
+                assert!(value > named + 27.0, "{name}: {value} beside {named}");
+            }
+            // A long word among others is broken as well. Left whole it would hang past the
+            // end of a line of its own, two lines in all: broken, it fills more than that.
+            // What the picked task rests on is read in every view that lists tasks.
+            let line = tall(&format!("? {which}"));
+            assert_eq!(line.is_some(), name != "Risks", "{name}");
+            let held = format!("owner {owner}");
+            let listed = matches!(name, "Work breakdown" | "Timeline");
+            assert_eq!(tall(&held).is_some(), listed, "{name}");
+            if let Some(line) = line {
+                let mixed = [format!("#7 “{spoken}”"), format!("? {asked}"), held];
+                for words in mixed.iter().take(if listed { 3 } else { 2 }) {
+                    let tall = tall(words).unwrap_or_else(|| panic!("{name}: missing {words}"));
+                    assert!(tall > 2.5 * line, "{name}: {tall} over {line} for {words}");
+                }
+            }
+            if rt.find("timeline").is_none() {
+                continue;
+            }
+            // On the timeline a lane's words end where its days begin, however long they are.
+            let days = rect(&rt, "timeline-arrows")[0];
+            let lanes = within(&rt, "timeline");
+            let rows = lanes.iter().filter(|e| {
+                let key = e.key.as_deref();
+                key.is_some_and(|key| key.starts_with("row-"))
+            });
+            let mut words = 0;
+            for row in rows {
+                let under = format!("{}/", row.path);
+                let texts = lanes.iter().filter(|e| e.text.is_some());
+                for e in texts.filter(|e| e.path.starts_with(&under)) {
+                    words += 1;
+                    let ends = e.rect[0] + e.rect[2];
+                    assert!(ends <= days + 0.5, "{:?} ends at {ends}", e.text);
+                }
+            }
+            // Four lanes, each with a name and what is known of it.
+            assert_eq!(words, 8);
+            // Words a lane has no room for are cut short, and are then read whole where the
+            // pointer rests. Words that fit are left as they are.
+            let whole = |words: &str| {
+                let found = lanes.iter().find(|e| e.text.as_deref() == Some(words));
+                let found = found.unwrap_or_else(|| panic!("missing {words}"));
+                found.help.clone()
+            };
+            let known = "Task  21 Dec 2026 – 15 Jan 2027  source removed  1 question";
+            assert_eq!(whole(moved).as_deref(), Some(moved));
+            assert_eq!(whole(known).as_deref(), Some(known));
+            assert_eq!(whole("Tell everyone"), None);
+            assert_eq!(whole("Task  7 Dec 2026  assumed"), None);
+        }
+
+        // The window is made wide, where the chart is given more room than the small one
+        // has, and then as small as it goes again. The page comes back with the window: the
+        // chart that was drawn for the wide one does not hold it open.
+        click(&mut rt, "output-2");
+        resize(&mut rt, (1280.0, 860.0));
+        assert!(rect(&rt, "timeline")[2] > 820.0);
+        resize(&mut rt, (820.0, 640.0));
+        let page = page(&rt, 820.0);
+        let chart = rect(&rt, "timeline");
+        assert!(chart[0] + chart[2] <= page[0] + page[2] + 0.5, "{chart:?}");
+    }
+    #[test]
+    fn a_view_with_nothing_to_list_says_so() {
+        let mut rt = runtime((1280.0, 860.0));
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        // A plan of one goal has no task to list, nothing to place and no risk.
+        let goal = serde_json::json!([
+            {"op": "add", "id": "calm", "kind": "goal", "label": "Calmer weeks", "cites": [1]},
+        ]);
+        plan(&mut rt, &planner, vec![part(goal, 7)]);
+        assert!(rt.find("node-calm").is_some());
+        click(&mut rt, "output-1");
+        assert!(rt.find("table-empty").is_some() && rt.find("table").is_none());
+        click(&mut rt, "output-2");
+        assert!(rt.find("timeline-empty").is_some() && rt.find("timeline").is_none());
+        click(&mut rt, "output-3");
+        assert!(rt.find("table-empty").is_some() && shows(&rt, "Nothing to list here yet."));
+
+        // With one task that has no day, the timeline has a row and no day to draw it on.
+        say(&mut rt, "Somebody has to find a room");
+        let task = serde_json::json!([
+            {"op": "add", "id": "room", "kind": "task", "parent": "calm",
+                "label": "Find a room", "cites": [7]},
+        ]);
+        plan(&mut rt, &planner, vec![part(task, 8)]);
+        click(&mut rt, "output-2");
+        assert!(rt.find("timeline-undated").is_some() && rt.find("timeline").is_none());
+        assert!(shows(&rt, "Nothing here has a day to stand on yet."));
+        assert!(reads(&rt, "apart-room", "No dates"));
+        click(&mut rt, "output-1");
+        assert!(rt.find("row-room").is_some() && rt.find("table-empty").is_none());
+    }
+    /// What the composer says under its field.
+    fn feedback(rt: &Runtime<State>) -> String {
+        let elements = rt.elements();
+        let mut shown = elements.iter().filter(|e| !e.exiting);
+        let found = shown.find(|e| e.key.as_deref() == Some("voice-feedback"));
+        found.and_then(|e| e.text.clone()).unwrap_or_default()
+    }
+    /// Types what to change in what is read and sends it. Gives back what its expert was asked.
+    fn direct(
+        rt: &mut Runtime<State>,
+        (requests, _): &(Asks, Tells),
+        words: &str,
+    ) -> tacit::expert::worker::Request {
+        if !rt.state.direction_mode {
+            click(rt, "mode-direct");
+        }
+        say(rt, words);
+        requests.try_recv().expect("an expert was asked")
+    }
+    /// What an expert answers an instruction with: these edits, and what it says came of them.
+    fn guided(
+        asked: &tacit::expert::worker::Request,
+        ops: serde_json::Value,
+        note: &str,
+    ) -> tacit::expert::Part {
+        tacit::expert::Part {
+            ops: serde_json::from_value(ops).unwrap(),
+            seen: asked.current.as_ref().map_or(0, |built| built.seen),
+            note: note.into(),
+            instruction: asked.instruction.clone(),
+            remember: false,
+        }
+    }
+    /// An expert's answer to an instruction arrives: this part, and then the end.
+    fn land(
+        rt: &mut Runtime<State>,
+        (_, responses): &(Asks, Tells),
+        asked: &tacit::expert::worker::Request,
+        part: tacit::expert::Part,
+    ) {
+        use tacit::expert::worker::{Outcome, Response};
+        let done = Outcome::Done {
+            failure: None,
+            spent: String::new(),
+        };
+        for outcome in [Outcome::Built(part), done] {
+            let job = asked.job;
+            responses.send(Response { job, outcome }).unwrap();
+        }
+        rt.frame(2.0);
+        rt.frame(2.1);
+    }
+    /// A recording of what to change begins, over what is read now.
+    fn speak(rt: &mut Runtime<State>, id: &str) {
+        rt.state.direction_mode = true;
+        let started = std::time::Instant::now();
+        let id = id.to_owned();
+        rt.state.receive_voice(
+            VoiceEvent::Started {
+                id: id.clone(),
+                started,
+            },
+            3.0,
+        );
+        rt.state.projection.audio.push(tacit::timeline::Audio {
+            id,
+            asset: "audio.wav".into(),
+            start_ms: 0,
+            duration_ms: 1000,
+            sample_rate: 16000,
+            samples: 16000,
+        });
+        rt.invalidate();
+        rt.frame(3.0);
+    }
+    /// The recording ends, and its words arrive.
+    fn heard(rt: &mut Runtime<State>, id: &str, words: &str) {
+        let cue = tacit::timeline::Cue {
+            start_ms: 0,
+            end_ms: 1000,
+            text: words.into(),
+        };
+        let event = VoiceEvent::TimedTranscript {
+            id: id.into(),
+            text: words.into(),
+            cues: vec![cue],
+        };
+        rt.state.receive_voice(event, 4.0);
+        rt.invalidate();
+        rt.frame(4.0);
+        rt.frame(4.1);
+    }
+    #[test]
+    fn the_composer_directs_what_is_read_the_map_or_the_plan_in_its_place() {
+        let mut rt = runtime((1280.0, 860.0));
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        rt.frame(0.1);
+        let field = |rt: &Runtime<State>| {
+            let elements = rt.elements();
+            let field = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("thought-input"));
+            field.and_then(|e| e.label.clone()).unwrap_or_default()
+        };
+        assert!(shows(&rt, "Direct the map") && !shows(&rt, "Direct the plan"));
+        assert_eq!(field(&rt), "Type a thought");
+
+        // With the plan read in the map's place, what is asked is asked of the plan.
+        plan(&mut rt, &planner, first_plan());
+        assert!(shows(&rt, "Direct the plan") && !shows(&rt, "Direct the map"));
+        click(&mut rt, "mode-direct");
+        assert_eq!(field(&rt), "Type plan guidance");
+        let ask = "Say what to change in the plan. What you decide stays as you put it.";
+        assert_eq!(feedback(&rt), ask);
+
+        // Back at the map, it is asked of the map again, which here has nobody to ask.
+        click(&mut rt, "view-map");
+        assert!(shows(&rt, "Direct the map") && !shows(&rt, "Direct the plan"));
+        assert_eq!(field(&rt), "Type map guidance");
+        let lacks = "Map guidance needs OpenRouter. You can still capture ideas in Brainstorm.";
+        assert_eq!(feedback(&rt), lacks);
+    }
+    #[test]
+    fn an_instruction_changes_the_plan_and_what_it_decided_is_marked_and_taken_back_as_one() {
+        use tacit::artifact::ArtifactEvent;
+        use tacit::timeline::{Event, Journal};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let mut rt = runtime((1280.0, 860.0));
+        let session = rt.state.projection.session.clone();
+        rt.state.journal = Some(Journal::open(&path, session).unwrap());
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        let expert = plan(&mut rt, &planner, first_plan()).expert;
+        let first = rt.state.artifact(expert).cloned().unwrap();
+        let talk = rt.state.projection.session.clone();
+        assert!(shows(&rt, "owner Dana") && !shows(&rt, "decided"));
+
+        // What is typed over the plan goes to the planner, with the plan as it stands.
+        let words = "Priya names the owners";
+        let asked = direct(&mut rt, &planner, words);
+        assert_eq!(asked.instruction.as_deref(), Some(words));
+        assert_eq!(asked.current.as_ref(), Some(&first));
+        // While the planner works the words wait where they were typed, and nothing more
+        // is asked of anyone.
+        let applying = "Applying your guidance to the plan…";
+        assert_eq!(feedback(&rt), applying);
+        assert!(rt.find("artifact-progress").is_some());
+        assert!(shows(&rt, "Changing the plan as you asked…"));
+        assert!(shows(&rt, "Applying guidance…") && rt.find("voice-start").is_none());
+        press(&mut rt, Key::Enter);
+        click(&mut rt, "mode-brainstorm");
+        assert!(rt.state.direction_mode && planner.0.try_recv().is_err());
+        assert_eq!(rt.state.direction_draft.text, words);
+        assert_eq!(feedback(&rt), applying);
+
+        let note = "Priya now names the owners, so nobody has to be asked.";
+        let ops = serde_json::json!([
+            {"op": "edit", "id": "owners", "attrs": {"owner": "Priya"}},
+            {"op": "settle", "id": "who"},
+            {"op": "keep", "id": "owners", "parts": ["owner"]},
+        ]);
+        land(&mut rt, &planner, &asked, guided(&asked, ops, note));
+        let changed = rt.state.artifact(expert).cloned().unwrap();
+        assert_eq!(changed.node("owners").unwrap().attrs["owner"], "Priya");
+        assert_eq!(changed.directions, [words]);
+        // An instruction reads nothing new, and the conversation is as it was.
+        assert_eq!(changed.seen, first.seen);
+        assert_eq!(rt.state.projection.session, talk);
+        assert!(shows(&rt, "owner Priya") && rt.find("question-who").is_none());
+        // Carried out, the instruction leaves the composer, which says what came of it.
+        assert_eq!(rt.state.direction_draft.text, "");
+        assert_eq!(feedback(&rt), note);
+        assert!(rt.find("artifact-progress").is_none());
+        // What the user decided is marked, and says so where its sources are read.
+        assert!(shows(&rt, "decided"));
+        click(&mut rt, "node-owners");
+        assert!(shows(
+            &rt,
+            "Decided by you: owner. An update leaves that as it is."
+        ));
+
+        // The journal holds the instruction as it was given, and replays to the same plan.
+        let kept = Journal::read(&path).unwrap();
+        assert_eq!(
+            kept.projection.artifacts.get(expert.artifact),
+            Some(&changed)
+        );
+        let leaves = kept.entries.iter().flat_map(|entry| entry.event.leaves());
+        let changes = leaves.filter_map(|event| match event {
+            Event::ArtifactChanged { change, .. } => Some(change),
+            _ => None,
+        });
+        let last = changes.last();
+        assert!(matches!(
+            last,
+            Some(ArtifactEvent::Guided { instruction, .. }) if instruction == words
+        ));
+
+        // One undo takes back the whole instruction: what it changed and what it decided.
+        click(&mut rt, "undo");
+        assert_eq!(rt.state.artifact(expert), Some(&first));
+        assert!(shows(&rt, "owner Dana") && !shows(&rt, "decided"));
+        assert!(rt.find("question-who").is_some());
+        let ask = "Say what to change in the plan. What you decide stays as you put it.";
+        assert_eq!(feedback(&rt), ask);
+    }
+    #[test]
+    fn an_instruction_that_changes_nothing_says_so_and_is_kept_only_to_be_remembered() {
+        use tacit::timeline::{Event, Journal};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let mut rt = runtime((1280.0, 860.0));
+        let session = rt.state.projection.session.clone();
+        rt.state.journal = Some(Journal::open(&path, session).unwrap());
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        let expert = plan(&mut rt, &planner, first_plan()).expert;
+        let first = rt.state.artifact(expert).cloned().unwrap();
+        let journaled = || {
+            let kept = Journal::read(&path).unwrap();
+            let leaves = kept.entries.iter().flat_map(|entry| entry.event.leaves());
+            let changes = leaves.filter(|event| matches!(event, Event::ArtifactChanged { .. }));
+            changes.count()
+        };
+        assert_eq!(journaled(), 2);
+        let nothing = || serde_json::json!([]);
+
+        // The planner finds nothing to change: nothing is recorded, and the words stay
+        // where they can be put another way.
+        let words = "Dana names the owners";
+        let asked = direct(&mut rt, &planner, words);
+        land(&mut rt, &planner, &asked, guided(&asked, nothing(), ""));
+        assert_eq!(rt.state.artifact(expert), Some(&first));
+        assert_eq!(journaled(), 2);
+        assert_eq!(rt.state.direction_draft.text, words);
+        assert_eq!(feedback(&rt), "Nothing in the plan needed to change");
+        // Sent again as they stand, they are answered again: what the planner says is shown.
+        click(&mut rt, "thought-input");
+        press(&mut rt, Key::Enter);
+        let again = planner.0.try_recv().expect("the planner was asked again");
+        assert_eq!(again.instruction.as_deref(), Some(words));
+        let said = "Dana already names the owners.";
+        land(&mut rt, &planner, &again, guided(&again, nothing(), said));
+        assert_eq!((feedback(&rt), journaled()), (said.to_owned(), 2));
+
+        // How the plan is to be kept changes nothing now, and is recorded all the same.
+        rt.state.direction_draft = TextEdit::new("");
+        rt.invalidate();
+        let rule = "From now on give every task an owner";
+        let asked = direct(&mut rt, &planner, rule);
+        let noted = tacit::expert::Part {
+            remember: true,
+            ..guided(&asked, nothing(), "")
+        };
+        land(&mut rt, &planner, &asked, noted);
+        let told = rt.state.artifact(expert).cloned().unwrap();
+        assert_eq!(told.directions, [rule]);
+        assert_eq!(told.nodes, first.nodes);
+        assert_eq!(journaled(), 3);
+        assert_eq!(rt.state.direction_draft.text, "");
+        assert_eq!(feedback(&rt), "Noted for how the plan is kept from now on");
+
+        // Only what was recorded is there to take back: the rule, and then the plan.
+        click(&mut rt, "undo");
+        assert_eq!(rt.state.artifact(expert), Some(&first));
+        click(&mut rt, "undo");
+        assert_eq!(rt.state.artifact(expert), None);
+    }
+    #[test]
+    fn an_instruction_the_planner_cannot_carry_out_stays_to_be_sent_again() {
+        use tacit::expert::worker::{Outcome, Response};
+        let mut rt = runtime((1280.0, 860.0));
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        let expert = plan(&mut rt, &planner, first_plan()).expert;
+        let first = rt.state.artifact(expert).cloned().unwrap();
+        let fails = |rt: &mut Runtime<State>, job| {
+            let failure = Some("The planner is unavailable".to_owned());
+            let spent = String::new();
+            let outcome = Outcome::Done { failure, spent };
+            planner.1.send(Response { job, outcome }).unwrap();
+            rt.frame(2.0);
+            rt.frame(2.1);
+        };
+
+        // The model gives out before it answers: the plan is as it was, and so are the words.
+        let words = "Priya names the owners";
+        let asked = direct(&mut rt, &planner, words);
+        fails(&mut rt, asked.job);
+        assert_eq!(rt.state.artifact(expert), Some(&first));
+        let kept = "The plan was not changed; your instruction is kept here";
+        assert_eq!(feedback(&rt), kept);
+        assert!(rt.find("artifact-failure").is_some() && shows(&rt, "The planner is unavailable"));
+        assert!(rt.find("artifact-progress").is_none());
+        assert_eq!(rt.state.direction_draft.text, words);
+        // The composer is free again.
+        click(&mut rt, "mode-brainstorm");
+        assert!(!rt.state.direction_mode);
+        click(&mut rt, "mode-direct");
+
+        // Sent again as they stand, the words are carried out and the reason is put away.
+        click(&mut rt, "thought-input");
+        press(&mut rt, Key::Enter);
+        let again = planner.0.try_recv().expect("the planner was asked again");
+        assert!(rt.find("artifact-failure").is_none());
+        // A change that was recorded stands, whatever goes wrong after it.
+        let note = "Priya now names the owners.";
+        let ops = serde_json::json!([
+            {"op": "edit", "id": "owners", "attrs": {"owner": "Priya"}},
+            {"op": "keep", "id": "owners", "parts": ["owner"]},
+        ]);
+        let outcome = Outcome::Built(guided(&again, ops, note));
+        let job = again.job;
+        planner.1.send(Response { job, outcome }).unwrap();
+        fails(&mut rt, job);
+        assert!(shows(&rt, "owner Priya") && rt.find("artifact-failure").is_some());
+        assert_eq!(feedback(&rt), note);
+        assert_eq!(rt.state.direction_draft.text, "");
+
+        // The instruction that failed left nothing to take back: one undo gives the plan
+        // as it was built, and the next takes the plan away.
+        click(&mut rt, "undo");
+        assert_eq!(rt.state.artifact(expert), Some(&first));
+        click(&mut rt, "undo");
+        assert_eq!(rt.state.artifact(expert), None);
+    }
+    #[test]
+    fn a_typed_instruction_is_sent_only_once_there_is_a_plan_at_rest_to_change() {
+        use tacit::expert::worker::{Outcome, Response};
+        let mut rt = runtime((1280.0, 860.0));
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        let words = "Priya names the owners";
+        let tells = |rt: &mut Runtime<State>, job, outcome| {
+            planner.1.send(Response { job, outcome }).unwrap();
+            rt.frame(2.0);
+            rt.frame(2.1);
+        };
+        // Enter in the composer. True when the words stayed where they were and nobody was asked.
+        let stays = |rt: &mut Runtime<State>| {
+            click(rt, "thought-input");
+            press(rt, Key::Enter);
+            rt.state.direction_draft.text == words && planner.0.try_recv().is_err()
+        };
+
+        // A first build that makes nothing leaves no plan: the composer says what comes first,
+        // and goes on saying it when Enter is pressed.
+        click(&mut rt, "build-plan");
+        let job = planner.0.try_recv().unwrap().job;
+        let failure = Some("The planner is unavailable".to_owned());
+        let spent = String::new();
+        tells(&mut rt, job, Outcome::Done { failure, spent });
+        click(&mut rt, "mode-direct");
+        click(&mut rt, "thought-input");
+        press(&mut rt, Key::Text(words.into()));
+        let first = "Create the plan first, then say what to change.";
+        assert_eq!(feedback(&rt), first);
+        assert!(stays(&mut rt));
+        assert_eq!(feedback(&rt), first);
+
+        // While the plan is being built, the planner is not asked for anything else.
+        click(&mut rt, "build-plan");
+        let building = planner.0.try_recv().unwrap();
+        let job = building.job;
+        tells(&mut rt, job, first_plan().remove(0));
+        assert!(rt.state.artifact(building.expert).is_some());
+        let busy = "The plan is being built. Say what to change when it is done.";
+        assert_eq!(feedback(&rt), busy);
+        assert!(stays(&mut rt));
+        assert_eq!(feedback(&rt), busy);
+
+        // Built, the plan can be changed: the words are sent as they stand.
+        let failure = None;
+        let spent = String::new();
+        tells(&mut rt, job, Outcome::Done { failure, spent });
+        let ask = "Say what to change in the plan. What you decide stays as you put it.";
+        assert_eq!(feedback(&rt), ask);
+        click(&mut rt, "thought-input");
+        press(&mut rt, Key::Enter);
+        let asked = planner.0.try_recv().expect("the planner was asked");
+        assert_eq!(asked.instruction.as_deref(), Some(words));
+        assert_eq!(feedback(&rt), "Applying your guidance to the plan…");
+    }
+    #[test]
+    fn what_is_typed_goes_to_whoever_keeps_what_is_read() {
+        let mut rt = runtime((1280.0, 860.0));
+        let (_placing, _stewarding, mut map, _answer) = lanes(&mut rt.state);
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        let expert = plan(&mut rt, &planner, first_plan()).expert;
+
+        // Over the plan the planner is asked, and the map's agent hears nothing of it.
+        let asked = direct(&mut rt, &planner, "Priya names the owners");
+        assert!(map.try_recv().is_err() && rt.state.queued_direction.is_none());
+        let settled = serde_json::json!([{"op": "settle", "id": "who"}]);
+        land(&mut rt, &planner, &asked, guided(&asked, settled, ""));
+        assert_eq!(feedback(&rt), "Guidance applied to the plan");
+        let changed = rt.state.artifact(expert).cloned().unwrap();
+        assert!(changed.questions.is_empty());
+
+        // Over the map the same composer asks the map's agent, and the planner hears nothing.
+        click(&mut rt, "view-map");
+        let words = "Group what was said about owners";
+        say(&mut rt, words);
+        // The map's agent is handed it by the next frame.
+        rt.frame(3.0);
+        let request = map.try_recv().expect("the map's agent was asked");
+        assert_eq!(request.instruction.as_deref(), Some(words));
+        assert!(planner.0.try_recv().is_err());
+        assert_eq!(rt.state.artifact(expert), Some(&changed));
+    }
+    #[test]
+    fn what_is_said_over_one_work_is_not_carried_out_over_another() {
+        let mut rt = runtime((1280.0, 860.0));
+        let (_placing, _stewarding, mut map, _answer) = lanes(&mut rt.state);
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        plan(&mut rt, &planner, first_plan());
+        let words = "Priya names the owners";
+
+        // Begun over the plan and ended over the map: the map's agent is not asked to do it.
+        speak(&mut rt, "first");
+        click(&mut rt, "view-map");
+        heard(&mut rt, "first", words);
+        let kept = "That was said over the plan; your instruction is kept here";
+        assert_eq!(feedback(&rt), kept);
+        assert_eq!(rt.state.direction_draft.text, words);
+        assert!(map.try_recv().is_err() && rt.state.queued_direction.is_none());
+        assert!(planner.0.try_recv().is_err());
+
+        // Begun over the map and ended over the plan: the planner is not asked to do it.
+        let sort = "Group what was said about owners";
+        speak(&mut rt, "second");
+        click(&mut rt, "view-plan");
+        heard(&mut rt, "second", sort);
+        let kept = "That was said over the map; your instruction is kept here";
+        assert_eq!(feedback(&rt), kept);
+        assert_eq!(rt.state.direction_draft.text, sort);
+        assert!(planner.0.try_recv().is_err() && map.try_recv().is_err());
+
+        // Begun and ended over the plan, it is the planner's to carry out.
+        speak(&mut rt, "third");
+        heard(&mut rt, "third", words);
+        let asked = planner.0.try_recv().expect("the planner was asked");
+        assert_eq!(asked.instruction.as_deref(), Some(words));
+        assert_eq!(feedback(&rt), "Applying your guidance to the plan…");
+        assert!(map.try_recv().is_err() && rt.state.queued_direction.is_none());
+    }
+    #[test]
+    fn a_spoken_instruction_that_cannot_be_carried_out_waits_in_the_composer_and_says_why() {
+        use tacit::expert::worker::{Outcome, Response};
+        let mut rt = runtime((1280.0, 860.0));
+        let planner = builder(&mut rt.state);
+        rt.invalidate();
+        let words = "Priya names the owners";
+        let waits = |rt: &Runtime<State>| {
+            rt.state.direction_draft.text == words && planner.0.try_recv().is_err()
+        };
+
+        // Said while the plan is being built for the first time.
+        click(&mut rt, "build-plan");
+        let building = planner.0.try_recv().unwrap();
+        speak(&mut rt, "first");
+        heard(&mut rt, "first", words);
+        let kept = "The plan is still being built; your instruction is kept here";
+        assert_eq!(feedback(&rt), kept);
+        assert!(waits(&rt));
+        // The build ends with nothing made, and what was said of it no longer holds.
+        let failure = Some("The planner is unavailable".to_owned());
+        let spent = String::new();
+        let outcome = Outcome::Done { failure, spent };
+        let job = building.job;
+        planner.1.send(Response { job, outcome }).unwrap();
+        rt.frame(2.0);
+        rt.frame(2.1);
+        assert_eq!(
+            feedback(&rt),
+            "Create the plan first, then say what to change."
+        );
+
+        // Said again with no plan to change.
+        speak(&mut rt, "second");
+        heard(&mut rt, "second", words);
+        let kept = "There is no plan to change yet; your instruction is kept here";
+        assert_eq!(feedback(&rt), kept);
+        assert!(waits(&rt));
+
+        // Said over a plan with nobody to change it: the composer says what is missing.
+        plan(&mut rt, &planner, first_plan());
+        rt.state.builder = None;
+        speak(&mut rt, "third");
+        heard(&mut rt, "third", words);
+        let lacks = "Plan guidance needs OpenRouter. You can still capture ideas in Brainstorm.";
+        assert_eq!(feedback(&rt), lacks);
+        assert!(shows(&rt, "Plan guidance unavailable"));
+        assert_eq!(rt.state.direction_draft.text, words);
+    }
+    #[test]
+    fn a_process_is_asked_for_beside_the_plan_and_each_is_read_under_its_own_tab() {
+        let mut rt = runtime((1280.0, 860.0));
+        let desk = builder(&mut rt.state);
+        rt.invalidate();
+        rt.frame(0.1);
+        let (planner, designer) = (
+            &tacit::expert::planner::PLANNER,
+            &tacit::expert::process::DESIGNER,
+        );
+        // Each expert is asked for by its own tool, and nothing is read but the map.
+        for key in ["build-plan", "build-process"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        for key in ["view-plan", "view-process"] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+        // The process is built by the designer, from nothing, and read in place of the map.
+        let asked = process(&mut rt, &desk, first_process());
+        assert_eq!(asked.expert.id, "process-designer");
+        assert!(asked.current.is_none());
+        let built = &rt.state.projection.artifacts;
+        assert!(built.contains_key("process") && !built.contains_key("plan"));
+        assert!(shows(&rt, "Deciding in a meeting") && rt.find("node-decide").is_some());
+        // It has its tab now. The plan is still to ask for.
+        assert!(rt.find("view-process").is_some() && rt.find("build-process").is_none());
+        assert!(rt.find("build-plan").is_some() && rt.find("view-plan").is_none());
+        // The plan is built by the planner, from nothing: it is no update of the process.
+        let asked = plan(&mut rt, &desk, first_plan());
+        assert_eq!(asked.expert.id, "planner");
+        assert!(asked.current.is_none());
+        assert!(rt.find("view-plan").is_some() && rt.find("view-process").is_some());
+        assert!(rt.find("node-owners").is_some() && rt.find("node-decide").is_none());
+        // Each is read under its own tab, and neither changed the other.
+        click(&mut rt, "view-process");
+        assert!(rt.find("node-decide").is_some() && rt.find("node-owners").is_none());
+        assert_eq!(rt.state.artifact(designer).unwrap().nodes.len(), 3);
+        assert_eq!(rt.state.artifact(planner).unwrap().nodes.len(), 2);
+        // What a step rests on is read under it. Left for the other tab, it is put away: it
+        // is not waiting there when the process is read again.
+        click(&mut rt, "node-decide");
+        assert!(rt.find("sources-decide").is_some());
+        click(&mut rt, "view-plan");
+        assert!(rt.state.desk.picked.is_none());
+        click(&mut rt, "view-process");
+        assert!(rt.find("node-decide").is_some() && rt.find("sources-decide").is_none());
+        // Undo takes back the build of what is read, and leaves the other's.
+        click(&mut rt, "undo");
+        assert!(rt.state.artifact(designer).is_none() && rt.state.artifact(planner).is_some());
+        assert!(rt.find("map").is_some() && rt.find("artifact").is_none());
+        assert!(rt.find("build-process").is_some() && rt.find("view-process").is_none());
+        click(&mut rt, "view-plan");
+        assert!(rt.find("node-owners").is_some());
+    }
+    #[test]
+    fn what_one_expert_does_and_spends_is_said_on_its_own_page() {
+        use tacit::expert::worker::{Outcome, Response};
+        let mut rt = runtime((1280.0, 860.0));
+        let desk = builder(&mut rt.state);
+        rt.invalidate();
+        let tell = |rt: &mut Runtime<State>, job: u64, outcome: Outcome| {
+            desk.1.send(Response { job, outcome }).unwrap();
+            rt.frame(2.0);
+            rt.frame(2.1);
+        };
+        let done = |failure: Option<&str>, spent: &str| Outcome::Done {
+            failure: failure.map(str::to_owned),
+            spent: spent.into(),
+        };
+
+        // The process is being built, and is read under its tab meanwhile. The planner has
+        // built nothing and is not at work, so it has no tab. One build runs at a time,
+        // whichever expert's, so no plan is asked for either.
+        click(&mut rt, "build-process");
+        let job = desk.0.try_recv().unwrap().job;
+        assert!(rt.find("view-process").is_some() && rt.find("artifact-doing").is_some());
+        assert!(rt.find("view-plan").is_none() && rt.find("build-plan").is_none());
+        // It is built, and its page says what that cost.
+        tell(&mut rt, job, first_process().remove(0));
+        tell(
+            &mut rt,
+            job,
+            done(None, "1 model call and 900 tokens, $0.0021"),
+        );
+        assert!(shows(&rt, "$0.0021") && rt.find("artifact-progress").is_none());
+        // More is said. The process is behind now, and its page offers to bring it up to date.
+        say(&mut rt, "Somebody sends the minutes round");
+        assert!(rt.find("artifact-behind").is_some() && rt.find("build-process").is_some());
+        // The plan is asked for from there. Its page says what the planner is doing, and
+        // nothing of what the process cost.
+        click(&mut rt, "build-plan");
+        let job = desk.0.try_recv().unwrap().job;
+        assert!(rt.find("artifact-doing").is_some() && !shows(&rt, "$0.0021"));
+        // The process's page is not the planner's to speak on. The tab of the plan says it
+        // is being built, and no update of the process is offered meanwhile.
+        click(&mut rt, "view-process");
+        assert!(rt.find("artifact-doing").is_none() && rt.find("artifact-progress").is_some());
+        assert!(shows(&rt, "$0.0021") && rt.find("node-decide").is_some());
+        assert!(rt.find("artifact-behind").is_some() && rt.find("build-process").is_none());
+
+        // The plan's build stops short after one part. The process's page says nothing of
+        // it, and offers its update again.
+        tell(&mut rt, job, first_plan().remove(0));
+        let lost = "The planner lost its connection";
+        let cost = "2 model calls and 5000 tokens, $0.0100";
+        tell(&mut rt, job, done(Some(lost), cost));
+        assert!(rt.find("artifact-failure").is_none() && rt.find("artifact-progress").is_none());
+        assert!(shows(&rt, "$0.0021") && !shows(&rt, "$0.0100"));
+        assert!(rt.find("build-process").is_some());
+        // The plan's page says why it stopped short, and what the plan cost.
+        click(&mut rt, "view-plan");
+        assert!(rt.find("artifact-failure").is_some() && rt.find("node-fewer").is_some());
+        assert!(shows(&rt, lost));
+        assert!(shows(&rt, "$0.0100") && !shows(&rt, "$0.0021"));
+
+        // The process is brought up to date. The plan keeps what its own last build came to.
+        click(&mut rt, "view-process");
+        let more = serde_json::json!([
+            {"op": "add", "id": "minutes", "kind": "step", "label": "Send the minutes round",
+                "cites": [7]},
+            {"op": "link", "from": "decide", "to": "minutes", "kind": "then"},
+        ]);
+        process(&mut rt, &desk, vec![part(more, 8)]);
+        assert!(rt.find("node-minutes").is_some() && rt.find("artifact-failure").is_none());
+        click(&mut rt, "view-plan");
+        assert!(rt.find("artifact-failure").is_some() && shows(&rt, "$0.0100"));
+        // It keeps it when that update is taken back as well: undo is of what is read.
+        click(&mut rt, "view-process");
+        click(&mut rt, "undo");
+        assert!(rt.find("node-decide").is_some() && rt.find("node-minutes").is_none());
+        click(&mut rt, "view-plan");
+        assert!(rt.find("artifact-failure").is_some() && shows(&rt, "$0.0100"));
+    }
+    #[test]
+    fn the_composer_says_whose_build_it_waits_for_whatever_is_read() {
+        use tacit::expert::worker::{Outcome, Response};
+        let mut rt = runtime((1280.0, 860.0));
+        let desk = builder(&mut rt.state);
+        rt.invalidate();
+        let designer = process(&mut rt, &desk, first_process()).expert;
+        let words = "Whoever raised it decides";
+
+        // The plan is being built while the process is read. One build runs at a time, so
+        // the composer over the process names the build it waits for.
+        click(&mut rt, "build-plan");
+        let building = desk.0.try_recv().unwrap();
+        click(&mut rt, "view-process");
+        click(&mut rt, "mode-direct");
+        let waits = "The plan is being built. Say what to change when it is done.";
+        assert_eq!(feedback(&rt), waits);
+        // What is said of the process meanwhile is kept, and nobody is asked.
+        speak(&mut rt, "first");
+        heard(&mut rt, "first", words);
+        let kept = "The plan is still being built; your instruction is kept here";
+        assert_eq!(feedback(&rt), kept);
+        assert!(rt.state.direction_draft.text == words && desk.0.try_recv().is_err());
+
+        // The plan is done. What was kept is the designer's to carry out, on the process.
+        let done = Outcome::Done {
+            failure: None,
+            spent: String::new(),
+        };
+        for outcome in first_plan().into_iter().chain([done]) {
+            let job = building.job;
+            desk.1.send(Response { job, outcome }).unwrap();
+        }
+        rt.frame(2.0);
+        rt.frame(2.1);
+        let ready = "Say what to change in the process. What you decide stays as you put it.";
+        assert_eq!(feedback(&rt), ready);
+        click(&mut rt, "thought-input");
+        press(&mut rt, Key::Enter);
+        let asked = desk.0.try_recv().expect("the designer was asked");
+        assert_eq!(asked.expert.id, "process-designer");
+        assert_eq!(asked.instruction.as_deref(), Some(words));
+        assert_eq!(asked.current.as_ref(), rt.state.artifact(designer));
+        assert_eq!(feedback(&rt), "Applying your guidance to the process…");
+
+        // Over the plan the composer names that build, and what came of the instruction is
+        // not said there: the plan was not what it changed.
+        click(&mut rt, "view-plan");
+        let waits = "The process is being built. Say what to change when it is done.";
+        assert_eq!(feedback(&rt), waits);
+        let ops = serde_json::json!([
+            {"op": "edit", "id": "decide", "attrs": {"role": "Whoever raised it"}},
+        ]);
+        let part = guided(&asked, ops, "The one who raised it now decides.");
+        let job = asked.job;
+        let outcome = Outcome::Built(part);
+        desk.1.send(Response { job, outcome }).unwrap();
+        rt.frame(2.0);
+        rt.frame(2.1);
+        assert_eq!(feedback(&rt), waits);
+        let changed = rt.state.artifact(designer).unwrap().node("decide").unwrap();
+        assert_eq!(changed.attrs["role"], "Whoever raised it");
+        assert_eq!(rt.state.direction_draft.text, "");
+
+        // Something is said of the plan while the designer still has its build in hand. It
+        // is kept, and nobody is asked.
+        let other = "Dana owns the notes";
+        speak(&mut rt, "second");
+        heard(&mut rt, "second", other);
+        let kept = "The process is still being built; your instruction is kept here";
+        assert_eq!(feedback(&rt), kept);
+        assert!(rt.state.direction_draft.text == other && desk.0.try_recv().is_err());
+        // The designer is done. That it was at work is no longer said over the plan, and
+        // what was said of the plan is still the composer's to send.
+        let outcome = Outcome::Done {
+            failure: None,
+            spent: String::new(),
+        };
+        desk.1.send(Response { job, outcome }).unwrap();
+        rt.frame(5.0);
+        rt.frame(5.1);
+        let ready = "Say what to change in the plan. What you decide stays as you put it.";
+        assert_eq!(feedback(&rt), ready);
+        assert_eq!(rt.state.direction_draft.text, other);
+
+        // What is said over the plan is not carried out over the process.
+        speak(&mut rt, "third");
+        click(&mut rt, "view-process");
+        heard(&mut rt, "third", words);
+        let kept = "That was said over the plan; your instruction is kept here";
+        assert_eq!(feedback(&rt), kept);
+        assert!(rt.state.direction_draft.text == words && desk.0.try_recv().is_err());
+    }
+    #[test]
+    fn the_process_in_the_demo_is_built_whole_from_what_its_conversation_says() {
+        let s = State::process_demo();
+        let expert = &tacit::expert::process::DESIGNER;
+        let built = s.artifact(expert).unwrap();
+        assert_eq!(
+            (built.nodes.len(), built.links.len(), built.questions.len()),
+            (10, 9, 2)
+        );
+        // Every node but the stage, which gathers its steps, rests on words that are still in
+        // the conversation, and all of it is read.
+        let said = tacit::expert::said(&s.projection.session);
+        let cited = built.nodes.iter().flat_map(|node| &node.cites);
+        assert!(cited.clone().all(|id| said.contains_key(id)));
+        let bare = built.nodes.iter().filter(|node| node.cites.is_empty());
+        let bare: Vec<_> = bare.map(|node| node.id.as_str()).collect();
+        assert_eq!(bare, ["checking"]);
+        assert!(!tacit::expert::stale(built, &s.projection.session));
+        assert!(tacit::expert::findings(expert, built, &s.projection.session).is_empty());
+        assert_eq!(s.desk.picked.as_deref(), Some("check-receipts"));
+    }
+    #[test]
+    fn a_process_is_drawn_as_boxes_under_what_leads_to_them() {
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::process_demo();
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.frame(0.2);
+        // The demo's process is read as its flow.
+        assert!(rt.find("graph").is_some() && rt.find("graph-arrows").is_some());
+        assert_eq!(chosen(&rt), ["output-1"]);
+        // What an arrow joins is a box. The stage is none, nor is the step nothing leads to.
+        let place = |id: &str| rect(&rt, &format!("row-{id}"));
+        let down = [
+            "claim-in",
+            "check-receipts",
+            "complete",
+            "over-500",
+            "sign-off",
+            "pay",
+            "paid",
+        ];
+        for id in ["checking", "file"] {
+            assert!(rt.find(&format!("row-{id}")).is_none(), "{id}");
+        }
+        // A box stands under what leads to it.
+        for pair in down.windows(2) {
+            let (above, below) = (place(pair[0]), place(pair[1]));
+            assert!(below[1] >= above[1] + above[3], "{pair:?}");
+        }
+        // The two ways on from one decision stand side by side, under it. The one an arrow
+        // runs back up from stands last, on the side where that arrow runs.
+        let (back, on) = (place("send-back"), place("over-500"));
+        assert!((back[1] - on[1]).abs() < 0.5 && on[0] + on[2] <= back[0]);
+        // No box covers another, and none leaves the diagram.
+        let diagram = rect(&rt, "graph");
+        let mut boxes = down.map(place).to_vec();
+        boxes.push(back);
+        for (index, a) in boxes.iter().enumerate() {
+            let across = a[0] >= diagram[0] && a[0] + a[2] <= diagram[0] + diagram[2] + 0.5;
+            let along = a[1] >= diagram[1] && a[1] + a[3] <= diagram[1] + diagram[3] + 0.5;
+            assert!(across && along, "{a:?} in {diagram:?}");
+            for b in &boxes[index + 1..] {
+                let beside = a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0];
+                let over = a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1];
+                assert!(beside || over, "{a:?} {b:?}");
+            }
+        }
+        // The answer an arrow is for is written on it. An arrow that is for none says nothing.
+        assert!(reads(&rt, "flow-complete-send-back", "no"));
+        assert!(reads(&rt, "flow-complete-over-500", "yes"));
+        assert!(reads(&rt, "flow-over-500-sign-off", "yes"));
+        assert!(reads(&rt, "flow-over-500-pay", "no"));
+        assert!(rt.find("flow-claim-in-check-receipts").is_none());
+        // A box says what is known of it: who does it and with what, and what is asked of it.
+        assert!(reads(&rt, "row-check-receipts", "Finance clerk"));
+        assert!(reads(&rt, "row-check-receipts", "Ledger"));
+        assert!(reads(&rt, "row-pay", "1 question"));
+        // The step no arrow joins is listed under the diagram, with the reason.
+        assert!(shows(&rt, "NOT IN THE DIAGRAM"));
+        assert!(reads(
+            &rt,
+            "apart-file",
+            "No “then” joins it to anything here"
+        ));
+        assert!(rect(&rt, "apart-file")[1] >= diagram[1] + diagram[3]);
+        // So are the words the picked step rests on: a box has no room for them.
+        assert!(rect(&rt, "node-check-receipts")[1] >= diagram[1] + diagram[3]);
+        let rests = "checks the receipts against the ledger";
+        assert!(reads(&rt, "sources-check-receipts", rests));
+    }
+    #[test]
+    fn a_box_that_is_pressed_shows_the_words_it_rests_on_under_the_diagram() {
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::process_demo();
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.frame(0.2);
+        let under = |rt: &Runtime<State>, key: &str| {
+            let diagram = rect(rt, "graph");
+            rect(rt, key)[1] >= diagram[1] + diagram[3]
+        };
+        // Another box is pressed, and its words take the place of the first one's.
+        click(&mut rt, "row-complete");
+        assert_eq!(rt.state.desk.picked.as_deref(), Some("complete"));
+        assert!(rt.find("node-check-receipts").is_none() && under(&rt, "node-complete"));
+        assert!(reads(
+            &rt,
+            "sources-complete",
+            "If the receipts are not complete"
+        ));
+        // Pressed again, it lets them go.
+        click(&mut rt, "row-complete");
+        assert!(rt.state.desk.picked.is_none() && rt.find("node-complete").is_none());
+        // A step that rests on two things said, with a question asked of it, shows them all.
+        rt.state.pick("pay");
+        rt.invalidate();
+        rt.frame(3.0);
+        for words in [
+            "Under 500 we just pay it.",
+            "Payments go out with the Friday run",
+            "? Who makes the payment in the Friday run?",
+        ] {
+            assert!(reads(&rt, "sources-pay", words), "{words}");
+        }
+    }
+    #[test]
+    fn what_is_picked_stays_picked_in_a_flow_only_where_it_is_a_box() {
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::process_demo();
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.frame(0.2);
+        // A step is a box of the flow: picked in the procedure, it is still picked in the flow.
+        click(&mut rt, "output-0");
+        assert!(rt.find("sources-check-receipts").is_some());
+        click(&mut rt, "output-1");
+        assert_eq!(rt.state.desk.picked.as_deref(), Some("check-receipts"));
+        assert!(rt.find("sources-check-receipts").is_some());
+        // A stage is no box. The flow has nowhere to show what is under it, so it is let go.
+        click(&mut rt, "output-0");
+        click(&mut rt, "node-checking");
+        assert_eq!(rt.state.desk.picked.as_deref(), Some("checking"));
+        click(&mut rt, "output-1");
+        assert!(rt.state.desk.picked.is_none());
+    }
+    #[test]
+    fn a_link_a_diagram_cannot_draw_is_said_in_words_under_it() {
+        let mut rt = runtime((1280.0, 860.0));
+        let designer = builder(&mut rt.state);
+        rt.invalidate();
+        // What follows the meeting is a stage, which is no box: no arrow can end on it.
+        let ops = serde_json::json!([
+            {"op": "title", "title": "Deciding in a meeting"},
+            {"op": "add", "id": "raised", "kind": "trigger", "label": "A decision is raised",
+                "cites": [1]},
+            {"op": "add", "id": "decide", "kind": "step", "label": "Decide it in the meeting",
+                "cites": [2]},
+            {"op": "add", "id": "after", "kind": "stage", "label": "After the meeting"},
+            {"op": "add", "id": "tell", "kind": "step", "label": "Tell the team", "cites": [3]},
+            {"op": "link", "from": "raised", "to": "decide", "kind": "then"},
+            {"op": "link", "from": "decide", "to": "after", "kind": "then"},
+            {"op": "link", "from": "tell", "to": "after", "kind": "then"},
+        ]);
+        process(&mut rt, &designer, vec![part(ops, 7)]);
+        click(&mut rt, "output-1");
+        // What an arrow joins is drawn.
+        assert!(rt.find("row-raised").is_some() && rt.find("row-decide").is_some());
+        // A link from a box to what is no box is said in words, once.
+        let loose = "Decide it in the meeting then After the meeting";
+        assert!(rt.find("loose-decide-after").is_some() && shows(&rt, loose));
+        // A step with no arrow to another box is listed apart with the reason. Its entry
+        // says what it leads to, so that is not said again.
+        assert!(rt.find("row-tell").is_none());
+        assert!(reads(
+            &rt,
+            "apart-tell",
+            "No “then” joins it to anything here"
+        ));
+        assert!(reads(&rt, "apart-tell", "then After the meeting"));
+        assert!(rt.find("loose-tell-after").is_none());
+    }
+    #[test]
+    fn a_flow_with_no_box_to_draw_says_so() {
+        let mut rt = runtime((1280.0, 860.0));
+        let designer = builder(&mut rt.state);
+        rt.invalidate();
+        // A process of one stage has nothing an arrow could join, and no step to list.
+        let ops = serde_json::json!([
+            {"op": "title", "title": "Deciding in a meeting"},
+            {"op": "add", "id": "before", "kind": "stage", "label": "Before the meeting"},
+        ]);
+        process(&mut rt, &designer, vec![part(ops, 7)]);
+        assert!(rt.find("node-before").is_some());
+        click(&mut rt, "output-1");
+        assert!(rt.find("graph-empty").is_some() && rt.find("graph").is_none());
+        assert!(shows(&rt, "Nothing to list here yet."));
+        click(&mut rt, "output-2");
+        assert!(rt.find("table-empty").is_some() && rt.find("table").is_none());
+    }
+    #[test]
+    fn a_flow_is_saved_as_a_table_of_what_leads_to_what() {
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::process_demo();
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.frame(0.2);
+        let expert = &tacit::expert::process::DESIGNER;
+        let dir = tempfile::tempdir().unwrap();
+        let before = rt.state.projection.clone();
+
+        // The flow is what is read, so the flow is what is saved: as CSV, named for the view.
+        click(&mut rt, "export-artifact");
+        let (kind, options) = rt.file_dialog().unwrap();
+        assert_eq!(kind, rune::FileDialogKind::Save);
+        assert_eq!(options.title, "Save the process");
+        assert_eq!(
+            options.file_name.as_deref(),
+            Some("Paying an expense claim - Flow.csv")
+        );
+        assert_eq!(
+            options.filters,
+            [("CSV".to_owned(), vec!["csv".to_owned()])]
+        );
+        let flow = dir.path().join("flow.csv");
+        rt.resolve_file_dialog(Some(flow.clone())).unwrap();
+        rt.frame(1.0);
+        assert_eq!(rt.state.status, "Saved flow.csv");
+        // The file is what the view prints, after the mark a spreadsheet reads as UTF-8: a
+        // row for each box, with what it leads to and the answer that leads there.
+        let saved = std::fs::read_to_string(&flow).unwrap();
+        let artifact = rt.state.artifact(expert).unwrap();
+        let printed = tacit::output::print(expert, artifact, &expert.views[1], None);
+        assert_eq!(saved.strip_prefix('\u{feff}'), Some(printed.as_str()));
+        assert!(printed.starts_with("Kind,Item,Under,Then\r\n"));
+        let ways = "Decision,Are the receipts complete?,Checking the claim,\
+            Send the claim back (no); Is the claim over 500? (yes)\r\n";
+        assert!(printed.contains(ways), "{printed}");
+        // A step that leads nowhere has its row all the same.
+        assert!(
+            printed.contains("Step,File the receipts,,\r\n"),
+            "{printed}"
+        );
+        // Saving asked no model and changed nothing.
+        assert_eq!(rt.state.projection, before);
+    }
+    #[test]
+    fn every_view_of_a_process_keeps_inside_the_smallest_window() {
+        let mut rt = runtime((820.0, 640.0));
+        let designer = builder(&mut rt.state);
+        rt.invalidate();
+        // One decision with sixteen ways on: more boxes side by side than the page has room
+        // for at any width a box would choose. Names with no place to break, an answer far
+        // longer than its arrow, and a step that nothing joins.
+        let mut ops = vec![
+            serde_json::json!({"op": "title", "title": "Sorting what comes in"}),
+            serde_json::json!({"op": "add", "id": "in", "kind": "trigger",
+                "label": "Something comes in", "cites": [1]}),
+            serde_json::json!({"op": "add", "id": "which", "kind": "decision",
+                "label": "Which desk takes it?", "attrs": {"role": "Front desk"},
+                "cites": [2]}),
+            serde_json::json!({"op": "link", "from": "in", "to": "which", "kind": "then"}),
+        ];
+        let long = "Reconciletheclaimagainsttheledger".repeat(4);
+        for number in 1..=16 {
+            let id = format!("desk-{number}");
+            let label = match number {
+                1 => long.clone(),
+                _ => format!("Desk {number} deals with it"),
+            };
+            ops.push(
+                serde_json::json!({"op": "add", "id": id, "kind": "step", "label": label,
+                "attrs": {"role": "Clerk", "tool": "Ledger", "takes": "10 minutes"},
+                "cites": [3]}),
+            );
+            ops.push(serde_json::json!({"op": "link", "from": "which", "to": id,
+                "kind": "then", "label": format!("desk {number}")}));
+        }
+        let again = "again, once every missing receipt has been found and sent in";
+        ops.push(
+            serde_json::json!({"op": "link", "from": "desk-16", "to": "which",
+            "kind": "then", "label": again}),
+        );
+        ops.push(
+            serde_json::json!({"op": "add", "id": "archive", "kind": "step",
+            "label": "Archiveeverythingthatwassentin".repeat(4), "cites": [4]}),
+        );
+        ops.push(
+            serde_json::json!({"op": "ask", "id": "whose", "about": ["desk-1"],
+            "text": "Whose desk is the first one?", "cites": [3]}),
+        );
+        process(&mut rt, &designer, vec![part(ops.into(), 7)]);
+        rt.state.pick("desk-1");
+        rt.invalidate();
+        rt.frame(3.0);
+
+        for (index, view) in tacit::expert::process::DESIGNER.views.iter().enumerate() {
+            click(&mut rt, &format!("output-{index}"));
+            let name = view.name;
+            let page = page(&rt, 820.0);
+            let inside = within(&rt, "artifact-page");
+            assert!(inside.len() > 20, "{name} shows {}", inside.len());
+            // Nothing runs past either side of the page.
+            for e in &inside {
+                let [x, _, wide, _] = e.rect;
+                let fits = x >= page[0] - 0.5 && x + wide <= page[0] + page[2] + 0.5;
+                assert!(fits, "{name}: {:?} {:?} {:?}", e.key, e.text, e.rect);
+            }
+            if rt.find("graph").is_none() {
+                continue;
+            }
+            // The page scrolls one way only. So the sixteen are squeezed into its width:
+            // side by side still, and no one over the next. A squeezed box keeps most of
+            // its place: the room between two is squeezed with them.
+            let desks = (1..=16).map(|number| rect(&rt, &format!("row-desk-{number}")));
+            let desks: Vec<_> = desks.collect();
+            for pair in desks.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                assert!(
+                    (a[1] - b[1]).abs() < 0.5 && a[0] + a[2] <= b[0],
+                    "{a:?} {b:?}"
+                );
+                assert!(a[2] >= (b[0] - a[0]) * 0.75, "{a:?} {b:?}");
+            }
+            // A name with no place to break is broken to fit its box: it takes both of the
+            // lines a box has, of a type under twenty points tall.
+            let first = within(&rt, "row-desk-1");
+            let named = first.iter().find(|e| e.text.as_deref() == Some(&*long));
+            let tall = named.expect("the first desk's name").rect[3];
+            assert!(tall > 27.0, "{tall}");
+            // An answer stands where its arrow leaves the decision. However near the next
+            // arrow is, no answer covers the next one.
+            let answers = (1..=16).map(|number| rect(&rt, &format!("flow-which-desk-{number}")));
+            let mut answers: Vec<_> = answers.collect();
+            answers.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            for pair in answers.windows(2) {
+                assert!(pair[0][0] + pair[0][2] <= pair[1][0] + 0.5, "{pair:?}");
+            }
+        }
+
+        // The window is made wide, where the sixteen are given more room than the small one
+        // has, and then as small as it goes again. The page comes back with the window: the
+        // diagram that was drawn for the wide one does not hold it open.
+        click(&mut rt, "output-1");
+        resize(&mut rt, (1280.0, 860.0));
+        assert!(rect(&rt, "graph")[2] > 820.0);
+        resize(&mut rt, (820.0, 640.0));
+        let small = page(&rt, 820.0);
+        let graph = rect(&rt, "graph");
+        assert!(
+            graph[0] + graph[2] <= small[0] + small[2] + 0.5,
+            "{graph:?}"
+        );
+
+        // With more said, the bar holds the map, the process, the ask for a plan and the
+        // ask to bring the process up to date. All of it keeps inside the window.
+        say(&mut rt, "And then somebody archives it");
+        for key in ["view-map", "view-process", "build-plan", "build-process"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        let stage = rect(&rt, "artifact");
+        for e in within(&rt, "artifact") {
+            let [x, _, wide, _] = e.rect;
+            let fits = x >= stage[0] - 0.5 && x + wide <= stage[0] + stage[2] + 0.5;
+            assert!(fits, "{:?} {:?} {:?}", e.key, e.text, e.rect);
+        }
     }
 }

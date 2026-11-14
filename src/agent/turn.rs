@@ -21,6 +21,18 @@ pub struct Usage {
     pub cost: f64,
     pub elapsed: Duration,
 }
+impl Usage {
+    /// "3 model calls and 5210 tokens, $0.0041".
+    pub fn spent(&self) -> String {
+        let tokens = self.prompt_tokens + self.completion_tokens;
+        let calls = if self.calls == 1 { "call" } else { "calls" };
+        let mut spent = format!("{} model {calls} and {tokens} tokens", self.calls);
+        if self.cost > 0.0 {
+            let _ = write!(spent, ", ${:.4}", self.cost);
+        }
+        spent
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turn {
     pub tier: Tier,
