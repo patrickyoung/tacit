@@ -1,8 +1,9 @@
 # The next experts
 
-Status: written 2026-11-15. Nothing here is built. It follows `design/artifacts.md`, which
-sets out the twelve experts and nine layout families that are. Ids and artifact names below
-are proposals: once an expert ships its names are journaled and never change.
+Status: written 2026-11-15. Nothing here is built. The engine pieces below are set out as
+types and work packages in `design/one-engine.md`, which is the one to build from. It
+follows `design/artifacts.md`, which sets out the twelve experts and nine layout families
+that are. Ids and artifact names below are proposals: once an expert ships its names are journaled and never change.
 
 ## What a team has, and what it lacks
 
