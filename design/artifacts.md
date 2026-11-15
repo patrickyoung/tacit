@@ -1,7 +1,8 @@
 # Artifacts: one conversation, many outputs
 
-Status: design settled 2026-11-13. All ten steps of the build order are built: ten experts,
-eight layout families, the page of what could be made and the expert's review. Where the
+Status: design settled 2026-11-13. All thirteen steps of the build order are built: ten
+experts, eight layout families, the page of what could be made, the expert's review, a
+second reader of what an expert builds, and experts that read each other's work. Where the
 build chose differently from the first design, this text says what was built. No step
 changes the mind map, its agent, or an existing journal.
 
@@ -97,7 +98,11 @@ pub enum ArtifactEvent {           // serde tag = "kind", as SessionEvent
     Restored { artifact: Option<Box<Artifact>>, reason: String },
     /// One turn made on the user's instruction, which then joins the standing guidance.
     Guided   { expert: String, method: u32, instruction: String, ops: Vec<Op>, note: String },
+    /// What a second reader found, in place of what one found before. Empty: put away.
+    Reviewed { expert: String, remarks: Vec<Remark> },
 }
+
+pub struct Remark { strain: String, about: Vec<String>, text: String, cites: Vec<u64> }
 
 // src/timeline.rs
 Event::ArtifactChanged { artifact: String, change: ArtifactEvent } // artifact: its id, "plan"
@@ -251,6 +256,28 @@ The plan stands here for any artifact: a process is built and kept current the s
   "Update plan". An update reads only what is new and edits the plan. It does not start over.
   It is also offered when a thought that a node rests on was removed. That update reads
   nothing new and mends what the checks find.
+- **Alongside.** Each brief carries an outline of what the other experts have made in the
+  session (ALONGSIDE: its name, who made it, its title and its nodes), so that a plan built
+  beside the minutes names the same people and days. It is something to agree with, never
+  a source: every node still cites what was said.
+- **A second reader.** An expert that checks its own work finds what its method can count.
+  Whether the work is true to what was said, only reading the two side by side can tell. So
+  once a build has read something new, one more call (`expert::critic`) is shown the
+  artifact and the conversation, and names what it finds wanting under six strains:
+  `unsaid`, `overstated`, `stale`, `misplaced`, `doubled`, `missed`. It changes nothing.
+  Code keeps a remark only when it names one of those strains, is about nodes that are
+  there (or, for `missed`, cites a thought it was shown) and says something; at most five.
+  They are journaled as one `Reviewed` and stand in `Artifact.remarks`.
+- **Mending.** The expert's next turn is shown the review with the last part's findings,
+  with the thoughts the remarks cite and their nodes rest on, and mends what those bear
+  out. Any turn of the expert clears the review: it was shown it and answers for it. A
+  turn made on the user's instruction works without it, and clears it too. An update with
+  a review standing and nothing new to read still asks the expert; with neither a review
+  nor a finding nor anything new, no model is asked.
+- **When it is read.** After a build that read new talk, unasked (not after a mending turn
+  or a directed one, so a review never chases its own tail), and whenever the user asks
+  with "Check it". A review that fails costs the build nothing; one asked for says why.
+  `TACIT_REVIEW_MODEL=off` stops the unasked ones.
 - **Waiting.** A build waits until no capture is still being split, as directed turns do.
 - **Undo.** One snapshot is taken when a build starts, so one undo takes back the build.
 
@@ -362,7 +389,10 @@ every answer the same two fields, `OPEN` and `follows`.
   its own work: the open questions, each with "Answer", which opens the composer's second
   mode on that question so that the answer can be typed or said; what its checks find
   wanting, in a reader's words with the items named, and "Mend these", which sends the
-  expert back to them without reading anything new; and the user's standing guidance. It
+  expert back to them without reading anything new; what a second reader found, each
+  remark with the kind of fault and the items it is in, with "Dismiss" to put them away
+  and "Check it" to ask for another reading; and the user's standing guidance. What can be
+  done stands under the count, above the lists, so a long review never hides it. It
   has a column of its own where the window is wide and stands above the view where it is
   not. With nothing to say it is one line, and it folds to one line when asked. Whether it
   is folded is app state.
@@ -375,7 +405,9 @@ every answer the same two fields, `OPEN` and `follows`.
 - **Sources.** A node shows the words it rests on, and a source that was since removed is
   shown with its words and "since removed". Questions are listed at the top of the outline
   and marked on the node they concern. A content node that cites nothing is marked
-  "assumed". One the user decided is marked "decided", and its sources name the parts. One
+  "assumed". One a second reader found fault with is marked "to mend", and its sources end
+  with what the reader said, beside the words it can be judged by. One the user decided is
+  marked "decided", and its sources name the parts. One
   that a note of the user's calls for is marked "from a note". The sources of a node name
   the notes it follows by their titles, and a question names the note that calls for it.
 - **Views.** An artifact with several outputs has a tab for each, and the one showing can
@@ -620,6 +652,9 @@ Each step ends with tests and leaves the app working.
 | 8 | Four more families (Board, Lanes, Fishbone, Document) and eight more experts, each a definition and its checks: `src/expert/{minutes,decision,swot,canvas,retro,cause,architect,writer}.rs`. | Every expert passes `Expert::check`, every view of every artifact keeps inside its page at any width, and none needed a change to the loop or the journal. | Built |
 | 9 | The page of what could be made and the expert's review (`src/ui/artifact/catalogue.rs`, `review.rs`). | Any expert is one press from the map. A question is answered where it is asked, and what the checks find is said and can be mended. | Built |
 | 10 | One eval for any expert (`examples/expert_eval.rs`) and a scene that shows a saved build as the app does (`--scene saved`). | Each of the eight new experts builds from the shared meeting, meets every check, and is looked at in the app. | Built: one run each |
+| 11 | A second reader (`src/expert/critic.rs`): one call reads what was built against what was said, journaled as `Reviewed`, shown in the review, mended by the expert's next turn or dismissed. | `examples/critic_eval.rs`: every fault planted in a hand-written plan is named, and a clean plan draws nothing. | Built: eighteen of eighteen found, no false alarm in twenty-one reviews |
+| 12 | Experts read each other: each brief carries an outline of the session's other artifacts (ALONGSIDE). | An artifact built beside a plan agrees with it on who and when, and still cites only what was said. | Built: two builds tried, both agreed |
+| 13 | The eval counts: two talks, every expert (`expert=all`), each build read by the second reader (`review=1`). | A pass rate for every expert on both talks, and a measure that tells two builder models apart. | Built: twenty of twenty on the default; the reader told the models apart where the checks did not |
 
 Steps 1 to 3 give the first usable artifact.
 
@@ -635,7 +670,11 @@ Steps 1 to 3 give the first usable artifact.
 | What experts read | Everything said, including what the map parked | An aside for the map can be a task for the plan. |
 | Artifact views in the recording | Left out for now | The knowledge room's precedent; the edits are journaled regardless. |
 | Undo | Per view | A map undo should not take back plan work. |
-| Builder model | The steward's, at low effort | Measured with `examples/plan_eval.rs` on one short talk: it met every check in twelve of thirteen runs. The placer's model met them in eight of nine at a sixth of the cost. One short talk does not tell the two apart, so the careful one stays until a longer talk is measured. With a checklist filed (`grounded=1`), the one run tried opened the note first and met every check. The process designer builds on the same setting: the one run tried with `examples/process_eval.rs` met every check. |
+| Builder model | The steward's, at low effort | Measured with `examples/plan_eval.rs` on one short talk: it met every check in twelve of thirteen runs. The placer's model met them in eight of nine at a sixth of the cost. One short talk does not tell the two apart. Counted again over all ten experts on two meetings of twenty thoughts (`examples/expert_eval.rs`), it met every check in twenty of twenty builds and the placer's model in forty of forty at a third of the cost; the second reader found four things to mend in thirty-two reviews of its builds and forty-one in forty of the cheaper model's. So the careful one stays. With a checklist filed (`grounded=1`), the one run tried opened the note first and met every check. The process designer builds on the same setting: the one run tried with `examples/process_eval.rs` met every check. |
+| Reviewer model | The builder's | Measured with `examples/critic_eval.rs`, a hand-written plan spoiled one fault at a time: it named every planted fault in eighteen of eighteen reviews, with no false alarm in twenty-one. The placer's model found seventeen and raised fifteen false alarms. A reviewer that cries wolf costs the user's trust. |
+| When a review is made | After a build that read new talk, and when asked | One more short call, under a tenth of a cent. Never after a mending turn, so it cannot loop. |
+| What a review may do | Say, never change | It is a model's opinion. The expert mends what the thoughts bear out, and the user can dismiss it. |
+| What experts know of each other | An outline of every other artifact, in each brief | Artifacts of one conversation should agree on who and when. Two builds tried beside a plan did. |
 | What a directed turn may do | Add what nobody said, and change what was decided before | The user outranks the method. The vocabulary still holds. |
 | What code keeps after direction | The parts of nodes | Links, order, questions, the title and removals are held by the standing guidance. |
 | What a note may give a plan | The shape of the work, never who, by when or how much | The notes say how such work is done. Only the speakers say what was decided. |
@@ -645,6 +684,13 @@ Steps 1 to 3 give the first usable artifact.
 
 ## Later, not in this plan
 
+- The map on the expert engine. The map agent (`src/agent`) and the experts (`src/expert`)
+  are two engines for one job; the map is the older and the larger. Moving it is the
+  largest single step left and the riskiest, since the map is the part that works live.
+- Experts that listen as the talk goes on. The eval now says builds are sound, which was
+  the condition; the pacing the map has must be generalised first.
+- The cheaper builder followed by a review and a mending turn, measured against the
+  careful builder alone.
 - Keeping a second artifact live while speaking (needs the pacing generalised).
 - An eval of a process built on a filed procedure, and of a directed turn for either
   expert.

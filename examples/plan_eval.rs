@@ -265,6 +265,6 @@ fn main() -> Result<(), String> {
         talk: &TALK,
         today: TODAY,
         notes: Some(checklist),
-        score: held,
+        score: &held,
     })
 }

@@ -14,7 +14,7 @@
 use super::{
     Calendar, Expert, Finding, Rejection, Shown, apply, brief, findings, prompt, said, wire,
 };
-use crate::artifact::{self, Artifact, ArtifactEvent, Op};
+use crate::artifact::{self, Artifact, ArtifactEvent, Op, Remark};
 use crate::knowledge::Library;
 use crate::model::Session;
 use openrouter_rs::{
@@ -23,6 +23,7 @@ use openrouter_rs::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How a turn reaches its model: the messages so far go in, the answer comes out.
@@ -40,6 +41,8 @@ const CALLS: usize = 3;
 const CONSULTS: usize = 2;
 /// Refusals one correction names.
 const NAMED: usize = 24;
+/// Thoughts a review points to that a brief repeats beside the recent ones.
+const POINTED: usize = 16;
 /// Reasoning is billed as completion, so the budget leaves it room.
 pub const BUDGET: u32 = 16_000;
 pub const PATIENCE: Duration = Duration::from_secs(180);
@@ -108,6 +111,9 @@ pub struct Job<'a> {
     pub instruction: Option<&'a str>,
     /// The user's knowledge base, when they keep one.
     pub knowledge: Option<&'a Library>,
+    /// What the session's other experts have made of the same conversation. A turn is shown
+    /// it beside its own work (`brief::alongside`), so that the artifacts agree.
+    pub others: &'a [Arc<Artifact>],
 }
 impl<'a> Job<'a> {
     /// The knowledge base its turns are shown: the user's, when it holds a note.
@@ -327,6 +333,31 @@ fn turn(
     Ok((ops, note, remember))
 }
 
+/// What a turn that answers a review reads again: the recent thoughts, and with them those
+/// the review cites and those the nodes it is about rest on, oldest first. A remark says a
+/// node is not what was said, and the expert must have what was said in front of it.
+fn pointed<'a>(
+    said: &BTreeMap<u64, &'a str>,
+    artifact: &Artifact,
+    review: &[Remark],
+    recent: Vec<(u64, &'a str)>,
+    first: u64,
+) -> Vec<(u64, &'a str)> {
+    let about = review.iter().flat_map(|remark| &remark.about);
+    let rests = about
+        .filter_map(|id| artifact.node(id))
+        .flat_map(|node| &node.cites);
+    let cited = review.iter().flat_map(|remark| &remark.cites).chain(rests);
+    let cited: BTreeSet<u64> = cited.copied().filter(|id| *id < first).collect();
+    let mut read: BTreeMap<u64, &str> = recent.into_iter().collect();
+    for id in cited.into_iter().take(POINTED) {
+        if let Some(words) = said.get(&id) {
+            read.insert(id, words);
+        }
+    }
+    read.into_iter().collect()
+}
+
 /// The last thoughts an artifact has built in before `first`, oldest first.
 fn recent<'a>(said: &BTreeMap<u64, &'a str>, first: u64) -> Vec<(u64, &'a str)> {
     let before = said.range(..first).rev().take(RECENT);
@@ -359,6 +390,8 @@ fn direct(
         later: 0,
         instruction: Some(instruction),
         knowledge: &knowledge(job, current, &[], &recent),
+        alongside: &brief::alongside(expert, job.others),
+        review: &[],
     };
     let brief = brief::write(expert, current, &[], job.calendar, &reading);
     let shown = Shown {
@@ -367,7 +400,11 @@ fn direct(
         user: true,
         notes: None,
     };
-    let mut artifact = current.clone();
+    // Any turn ends the review that stood (`ArtifactEvent::reduce`), so it works without one.
+    let mut artifact = Artifact {
+        remarks: vec![],
+        ..current.clone()
+    };
     let (ops, note, remember) = turn(job, &mut artifact, brief, &shown, None, ask, report)?;
     let part = Part {
         ops,
@@ -387,7 +424,10 @@ fn direct(
 
 /// Builds an expert's artifact from what was said since it last read, a part at a time, and
 /// gives the artifact as it then stands. With nothing new to read it mends what its checks
-/// find, and with nothing to mend it does nothing.
+/// find and what the last review found, and with nothing to mend it does nothing.
+///
+/// A review that stands (`Artifact::remarks`) is shown to the last part's turn, which answers
+/// for it: the part is recorded even when it changes nothing, and that ends the review.
 ///
 /// Each finished part is handed to `report`, which journals it; when that fails, or a part's
 /// turn does, the build stops there and the parts already reported stand.
@@ -408,6 +448,7 @@ pub fn build(
         expert: expert.id.into(),
         ..Default::default()
     });
+    let review = std::mem::take(&mut artifact.remarks);
     let unread = said.range(artifact.seen..);
     let new: Vec<(u64, &str)> = unread.map(|(id, words)| (*id, *words)).collect();
     let mut parts = cut(&new, job.part);
@@ -415,12 +456,13 @@ pub fn build(
         if job.current.is_none() {
             return Err("Nothing has been said yet".into());
         }
-        if findings(expert, &artifact, job.session).is_empty() {
+        if review.is_empty() && findings(expert, &artifact, job.session).is_empty() {
             return Ok(artifact);
         }
         // Nothing new was said, and something is wanting: one turn that reads nothing.
         parts.push(&[]);
     }
+    let alongside = brief::alongside(expert, job.others);
     let (total, mut read) = (parts.len(), 0);
     for (index, part) in parts.into_iter().enumerate() {
         report(Progress::Doing(match (part.is_empty(), total) {
@@ -432,15 +474,19 @@ pub fn build(
         let later = new.len() - read;
         let first = part.first().map_or(artifact.seen, |(id, _)| *id);
         let upto = part.last().map_or(artifact.seen, |(id, _)| id + 1);
-        let recent = recent(&said, first);
-        // The checks wait for the last part: until then, what is missing may yet be said.
+        // The checks and the review wait for the last part: until then, what is missing may
+        // yet be said.
         let found = (later == 0).then(|| findings(expert, &artifact, job.session));
+        let review: &[Remark] = if later == 0 { &review } else { &[] };
+        let recent = pointed(&said, &artifact, review, recent(&said, first), first);
         let reading = brief::Reading {
             new: part,
             recent: &recent,
             later,
             instruction: None,
             knowledge: &knowledge(job, &artifact, part, &recent),
+            alongside: &alongside,
+            review,
         };
         let told = found.as_deref().unwrap_or_default();
         let brief = brief::write(expert, &artifact, told, job.calendar, &reading);
@@ -460,8 +506,9 @@ pub fn build(
             &mut *report,
         )?;
         artifact.seen = upto;
-        // A part that came to nothing is still recorded, so that it is not read again.
-        if !part.is_empty() || !ops.is_empty() {
+        // A part that came to nothing is still recorded, so that it is not read again, and
+        // so is a turn that answered a review: the review is then over.
+        if !part.is_empty() || !ops.is_empty() || !review.is_empty() {
             let (seen, built) = (upto, Part::default());
             report(Progress::Built(Part {
                 ops,

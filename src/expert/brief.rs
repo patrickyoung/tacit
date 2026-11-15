@@ -3,13 +3,19 @@
 //! method and the answer format are the fixed prompt (`super::prompt`), which describes these
 //! sections by name.
 use super::{Calendar, Expert, Finding, day, kept};
-use crate::artifact::{Artifact, Node};
+use crate::artifact::{Artifact, Node, Remark};
 use std::fmt::Write;
+use std::sync::Arc;
 
 /// Characters of one thought's words a brief shows.
 pub const SPOKEN: usize = 6000;
 /// Characters of an earlier instruction a brief repeats.
 const TOLD: usize = 400;
+/// Characters a brief gives to all the other experts' artifacts, and to any one of them.
+const ALONGSIDE: usize = 8000;
+const BESIDE: usize = 2000;
+/// Characters of a node's text a brief shows of another expert's artifact.
+const GIST: usize = 160;
 
 /// The thoughts one turn reads.
 pub struct Reading<'a> {
@@ -25,6 +31,12 @@ pub struct Reading<'a> {
     /// (`crate::agent::brief::levels`). Empty when they keep no notes, and the brief is then
     /// what it was without one.
     pub knowledge: &'a str,
+    /// What the other experts made of the same conversation, as a section of its own
+    /// ([`alongside`]). Empty when nothing else is built, and the brief is then what it was.
+    pub alongside: &'a str,
+    /// What a second reader found on checking the artifact against what was said
+    /// (`super::critic`), for the turn that answers it.
+    pub review: &'a [Remark],
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -81,25 +93,9 @@ fn node(out: &mut String, expert: &Expert, depth: usize, node: &Node, informed: 
     }
 }
 
-/// The brief for one turn. `findings` is what the method finds wanting in the artifact as it
-/// stands; the caller leaves it empty while more of the conversation is still to come, and in a
-/// turn on the user's instruction, which ends with that instruction and nothing new to read.
-pub fn write(
-    expert: &Expert,
-    artifact: &Artifact,
-    findings: &[Finding],
-    calendar: &Calendar,
-    reading: &Reading,
-) -> String {
-    let informed = !reading.knowledge.is_empty();
-    let mut out = String::from("TODAY\n");
-    match calendar.today {
-        Some(today) => out.push_str(&day::full(today)),
-        None => out.push_str(
-            "Not known. Where a day depends on it, leave the day out and keep the words in the text.",
-        ),
-    }
-    let _ = writeln!(out, "\n\nTHE {} SO FAR", expert.name.to_uppercase());
+/// The artifact as it stands, for whoever reads it whole: its title and outline, its links, its
+/// open questions and the user's standing guidance.
+pub fn standing(out: &mut String, expert: &Expert, artifact: &Artifact, informed: bool) {
     match artifact.title.as_str() {
         "" => out.push_str("Title: (none yet)\n"),
         title => {
@@ -110,7 +106,7 @@ pub fn write(
         out.push_str("Nothing yet.\n");
     }
     for (depth, each) in artifact.outline() {
-        node(&mut out, expert, depth, each, informed);
+        node(out, expert, depth, each, informed);
     }
     if !artifact.links.is_empty() {
         out.push_str("\nLINKS\n");
@@ -130,8 +126,8 @@ pub fn write(
         if !question.about.is_empty() {
             let _ = write!(out, " · about {}", question.about.join(", "));
         }
-        cites(&mut out, &question.cites);
-        follows(&mut out, &question.follows, informed);
+        cites(out, &question.cites);
+        follows(out, &question.follows, informed);
         out.push('\n');
     }
     if !artifact.directions.is_empty() {
@@ -140,13 +136,101 @@ pub fn write(
     for direction in &artifact.directions {
         let _ = writeln!(out, "- {}", clip(direction, TOLD));
     }
+}
+
+/// One remark of a review, as the expert it is made to reads it: its strain, the nodes it is
+/// about by id, what it says and the thoughts that show it.
+fn remark(out: &mut String, remark: &Remark) {
+    let _ = write!(out, "- {}", remark.strain);
+    if !remark.about.is_empty() {
+        let _ = write!(out, ", about {}", remark.about.join(", "));
+    }
+    let _ = write!(out, ": {}", remark.text);
+    cites(out, &remark.cites);
+    out.push('\n');
+}
+
+/// What the other experts made of the same conversation, as a section of a brief: each
+/// artifact by what it is and its title, then its nodes as an outline of kind, label,
+/// attributes and the thoughts cited. No ids: another expert's node is nothing to link to. The
+/// section has a size, shared out evenly, and an artifact too long for its share says how much
+/// more it holds. Empty when nothing else is built.
+pub fn alongside(expert: &Expert, others: &[Arc<Artifact>]) -> String {
+    let made = |other: &&Arc<Artifact>| other.expert != expert.id && !other.nodes.is_empty();
+    let others: Vec<(&Expert, &Artifact)> = others
+        .iter()
+        .filter(made)
+        .filter_map(|other| Some((super::find(&other.expert)?, other.as_ref())))
+        .collect();
+    if others.is_empty() {
+        return String::new();
+    }
+    let share = (ALONGSIDE / others.len()).min(BESIDE);
+    let mut out = String::from("\nALONGSIDE\n");
+    for (keeper, other) in others {
+        let who = keeper.who().to_lowercase();
+        let _ = writeln!(out, "{}, by {who}: {:?}", keeper.name, other.title);
+        let (mut used, mut shown) = (0, 0);
+        for (depth, each) in other.outline() {
+            let mut line = format!("{}- {}: {}", "  ".repeat(depth), each.kind, each.label);
+            for (name, value) in &each.attrs {
+                let _ = write!(line, " · {name} {value}");
+            }
+            cites(&mut line, &each.cites);
+            if !each.body.is_empty() {
+                let _ = write!(line, " · {:?}", clip(&each.body, GIST));
+            }
+            used += line.chars().count() + 1;
+            if used > share && shown > 0 {
+                break;
+            }
+            let _ = writeln!(out, "{line}");
+            shown += 1;
+        }
+        match other.nodes.len() - shown {
+            0 => {}
+            more => {
+                let _ = writeln!(out, "(and {more} more)");
+            }
+        }
+    }
+    out
+}
+
+/// The brief for one turn. `findings` is what the method finds wanting in the artifact as it
+/// stands; the caller leaves it empty while more of the conversation is still to come, and in a
+/// turn on the user's instruction, which ends with that instruction and nothing new to read.
+pub fn write(
+    expert: &Expert,
+    artifact: &Artifact,
+    findings: &[Finding],
+    calendar: &Calendar,
+    reading: &Reading,
+) -> String {
+    let informed = !reading.knowledge.is_empty();
+    let mut out = String::from("TODAY\n");
+    match calendar.today {
+        Some(today) => out.push_str(&day::full(today)),
+        None => out.push_str(
+            "Not known. Where a day depends on it, leave the day out and keep the words in the text.",
+        ),
+    }
+    let _ = writeln!(out, "\n\nTHE {} SO FAR", expert.name.to_uppercase());
+    standing(&mut out, expert, artifact, informed);
     if !findings.is_empty() {
         out.push_str("\nFINDINGS\n");
     }
     for finding in findings {
         let _ = writeln!(out, "- {}", finding.note());
     }
+    if !reading.review.is_empty() {
+        out.push_str("\nREVIEW\n");
+    }
+    for each in reading.review {
+        remark(&mut out, each);
+    }
     out.push_str(reading.knowledge);
+    out.push_str(reading.alongside);
     if !reading.recent.is_empty() {
         out.push_str("\nRECENT\n");
     }
@@ -158,8 +242,14 @@ pub fn write(
         return out;
     }
     out.push_str("\nNEW THOUGHTS\n");
-    if reading.new.is_empty() {
-        out.push_str("None. Mend what the findings name and change nothing else.\n");
+    match (reading.new.is_empty(), reading.review.is_empty()) {
+        (false, _) => {}
+        (true, true) => {
+            out.push_str("None. Mend what the findings name and change nothing else.\n");
+        }
+        (true, false) => out.push_str(
+            "None. Mend what the findings name and what the review is right about, and change nothing else.\n",
+        ),
     }
     // A day is said once, above the first thought of it: most talk happens on the day it is
     // built from, and then no day is said at all.

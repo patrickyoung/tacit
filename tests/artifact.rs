@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use tacit::artifact::{self, Artifact, ArtifactEvent, Link, Node, Op, Question, replay, step};
-use tacit::artifact::{MAX_DIRECTION, MAX_DIRECTIONS};
+use tacit::artifact::{MAX_ABOUT, MAX_DIRECTION, MAX_DIRECTIONS, MAX_REMARK, MAX_REMARKS, Remark};
 
 fn node(id: &str, kind: &str, label: &str, parent: Option<&str>, cites: &[u64]) -> Node {
     Node {
@@ -673,6 +673,9 @@ fn journaled_edits_serialise_to_the_same_bytes_for_good() {
         r#"{"kind":"guided","expert":"planner","method":1,"instruction":"Keep every label short.","ops":[],"note":""}"#.to_string(),
         r#"{"kind":"restored","artifact":{"expert":"planner","title":"Shop launch","nodes":[{"id":"launch","kind":"goal","label":"Open the shop","kept":["label"]}],"links":[],"questions":[],"seen":12,"directions":["Lena signs the lease, not Sam."]},"reason":"undo"}"#.to_string(),
         r#"{"kind":"restored","artifact":{"expert":"planner","title":"Shop launch","nodes":[{"id":"launch","kind":"goal","label":"Open the shop","cites":[1]},{"id":"insure","kind":"task","label":"Take out insurance","parent":"launch","follows":["k4d1aa"]},{"id":"till","kind":"task","label":"Set up a till","parent":"launch","cites":[4],"follows":["k4d1aa","k9e0b2"],"kept":["label"]}],"links":[],"questions":[{"id":"who-insures","about":["insure"],"text":"Who takes out the insurance?","follows":["k4d1aa"]},{"id":"who-pays","text":"Who pays?","cites":[4],"follows":["k9e0b2"]}],"seen":12},"reason":"undo"}"#.to_string(),
+        r#"{"kind":"reviewed","expert":"planner","remarks":[{"strain":"stale","about":["fit-out"],"text":"Fit out the shop is Sam's; Lena took it over.","cites":[4,7]},{"strain":"missed","text":"Nothing holds the till that was asked for.","cites":[5]},{"strain":"doubled","about":["launch","fit-out"],"text":"These are one thing said twice."}]}"#.to_string(),
+        r#"{"kind":"reviewed","expert":"planner","remarks":[]}"#.to_string(),
+        r#"{"kind":"restored","artifact":{"expert":"planner","title":"Shop launch","nodes":[{"id":"launch","kind":"goal","label":"Open the shop in December","cites":[1]}],"links":[],"questions":[],"seen":12,"directions":["Keep every label short."],"remarks":[{"strain":"unsaid","about":["launch"],"text":"Nobody said December.","cites":[1]}]},"reason":"undo"}"#.to_string(),
     ];
     for journaled in events {
         let event: ArtifactEvent = serde_json::from_str(&journaled).unwrap();
@@ -966,4 +969,139 @@ fn a_node_and_a_question_say_which_notes_they_follow() {
             .unwrap_err()
             .contains("follows each note once")
     );
+}
+
+fn remark(strain: &str, about: &[&str], text: &str, cites: &[u64]) -> Remark {
+    Remark {
+        strain: strain.into(),
+        about: about.iter().map(|id| id.to_string()).collect(),
+        text: text.into(),
+        cites: cites.to_vec(),
+    }
+}
+fn reviewed(remarks: Vec<Remark>) -> ArtifactEvent {
+    ArtifactEvent::Reviewed {
+        expert: "planner".into(),
+        remarks,
+    }
+}
+/// What a second reader might find in the small plan: a job that changed hands, and a thing
+/// said that nothing holds.
+fn review() -> Vec<Remark> {
+    vec![
+        remark("stale", &["fit-out"], "Lena took this over from Sam.", &[4]),
+        remark(
+            "missed",
+            &[],
+            "Nothing holds the till that was asked for.",
+            &[5],
+        ),
+    ]
+}
+
+#[test]
+fn a_review_stands_in_place_of_the_last_and_changes_nothing_else() {
+    let plan = plan();
+    let found = reviewed(review()).reduce(Some(&plan)).unwrap().unwrap();
+    assert_eq!(found.remarks, review());
+    let untouched = Artifact {
+        remarks: vec![],
+        ..found.clone()
+    };
+    assert_eq!(untouched, plan);
+    // The next review is of the artifact as it stands: what the last one found is gone.
+    let again = vec![remark("doubled", &["premises", "stock"], "One thing.", &[])];
+    let next = reviewed(again.clone()).reduce(Some(&found)).unwrap();
+    assert_eq!(next.unwrap().remarks, again);
+    // Putting a review away is a review that finds nothing.
+    let away = reviewed(vec![]).reduce(Some(&found)).unwrap();
+    assert_eq!(away, Some(plan.clone()));
+    // An artifact nobody reviewed is journaled as it always was.
+    let bytes = serde_json::to_string(&plan).unwrap();
+    assert!(!bytes.contains("remarks"), "{bytes}");
+}
+
+#[test]
+fn the_expert_s_next_turn_answers_for_the_review_and_clears_it() {
+    let found = reviewed(review()).reduce(Some(&plan())).unwrap().unwrap();
+    // A turn that changes nothing was still shown the review.
+    let checked = built(vec![], found.seen).reduce(Some(&found)).unwrap();
+    assert_eq!(checked, Some(plan()));
+    // A turn may remove the node a remark is about: the remark goes first.
+    let cut = built(vec![remove("fit-out")], found.seen);
+    let cut = cut.reduce(Some(&found)).unwrap().unwrap();
+    assert!(cut.remarks.is_empty() && cut.node("fit-out").is_none());
+    let told = guided("Lena fits out the shop.", vec![]);
+    let told = told.reduce(Some(&found)).unwrap().unwrap();
+    assert!(told.remarks.is_empty());
+    assert_eq!(told.directions, ["Lena fits out the shop."]);
+    // Undoing that turn puts the review back with the rest.
+    let undone = restored(Some(&found)).reduce(Some(&told)).unwrap();
+    assert_eq!(undone, Some(found));
+}
+
+#[test]
+fn a_review_is_of_an_artifact_its_expert_keeps() {
+    let nothing = reviewed(review()).reduce(None).unwrap_err();
+    assert!(nothing.contains("no artifact yet"), "{nothing}");
+    let other = ArtifactEvent::Reviewed {
+        expert: "minute-taker".into(),
+        remarks: review(),
+    };
+    let error = other.reduce(Some(&plan())).unwrap_err();
+    assert!(error.contains("kept by planner"), "{error}");
+}
+
+#[test]
+fn a_remark_that_breaks_the_review_is_refused_with_a_reason() {
+    let plan = plan();
+    let fine = remark("stale", &["fit-out"], "Lena took this over.", &[4]);
+    let long = "x".repeat(MAX_REMARK + 1);
+    let many: Vec<String> = (0..=MAX_ABOUT).map(|n| format!("n{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let broken = [
+        (
+            "which is not a node",
+            remark("stale", &["gone"], "Gone.", &[]),
+        ),
+        (
+            "names its strain",
+            remark("", &["fit-out"], "No strain.", &[]),
+        ),
+        ("names its strain", remark("stale", &["fit-out"], "", &[])),
+        ("one line", remark("stale", &["fit-out"], "Two\nlines", &[])),
+        ("one line", remark("stale", &["fit-out"], &long, &[])),
+        ("one line", remark("stale", &["fit-out"], " padded ", &[])),
+        (
+            "one line",
+            remark(&"s".repeat(25), &["fit-out"], "Long strain.", &[]),
+        ),
+        (
+            "each node it is about once",
+            remark("doubled", &["fit-out", "fit-out"], "Twice.", &[]),
+        ),
+        (
+            "each node it is about once",
+            remark("doubled", &many, "Many.", &[]),
+        ),
+        (
+            "cites each thought once",
+            remark("stale", &["fit-out"], "Twice.", &[4, 4]),
+        ),
+    ];
+    for (reason, bad) in broken {
+        let error = reviewed(vec![fine.clone(), bad])
+            .reduce(Some(&plan))
+            .unwrap_err();
+        assert!(error.contains(reason), "{reason}: {error}");
+    }
+    let full = vec![fine.clone(); MAX_REMARKS];
+    assert!(reviewed(full.clone()).reduce(Some(&plan)).is_ok());
+    let over = [full, vec![fine]].concat();
+    let error = reviewed(over).reduce(Some(&plan)).unwrap_err();
+    assert!(error.contains("at most 8 things"), "{error}");
+    // A snapshot is held to the same.
+    let mut damaged = plan.clone();
+    damaged.remarks = vec![remark("stale", &["gone"], "Gone.", &[])];
+    assert!(restored(Some(&damaged)).reduce(Some(&plan)).is_err());
 }

@@ -92,8 +92,30 @@ pub const LIBRARY_EFFORT: &str = STEWARD_EFFORT;
 /// check, in two calls and ten seconds for about a cent. The process designer builds on the
 /// same setting: the one run tried with `examples/process_eval.rs` met every check, in one call
 /// of seven seconds for under a cent.
+///
+/// Measured again across all ten experts with `examples/expert_eval.rs`, on two made-up
+/// meetings of twenty thoughts each: this setting met every check in twenty of twenty builds
+/// (one more fell to a check that was itself too strict, since put right), and the placer's
+/// model at the same effort in forty of forty, at about a third of the cost. What an artifact
+/// rests on does not tell the two apart. The second reader does: in thirty-two reviews of this
+/// setting's builds it found four things to mend, and in forty of the placer's model's,
+/// forty-one (a risk left out, a price that had since changed, an owner nobody named). So the
+/// careful one stays. The cheaper one followed by a review and a mending turn is not measured.
 pub const BUILD_MODEL: &str = STEWARD_MODEL;
 pub const BUILD_EFFORT: &str = STEWARD_EFFORT;
+/// The second reader, which checks what an expert built against what was said
+/// (`expert::critic`). Measured with `examples/critic_eval.rs`: a plan written by hand, true to
+/// a made-up talk, then spoiled one fault at a time (something nobody said, a change of mind
+/// ignored, a maybe built as settled, a job left out, a thing said twice, a number taken back).
+/// This setting named every fault under its strain in eighteen of eighteen reviews and raised
+/// no false alarm in twenty-one, the clean plan among them, for under a tenth of a cent a
+/// review. The placer's model at the same effort found seventeen, fourteen under the right
+/// strain, and raised fifteen false alarms: a reviewer that cries wolf costs the user's trust,
+/// so the careful one stays. One plan of one talk is all that is measured.
+pub const REVIEW_MODEL: &str = BUILD_MODEL;
+pub const REVIEW_EFFORT: &str = BUILD_EFFORT;
+/// As the review model, stops reviews being made unasked.
+const OFF: &str = "off";
 
 #[derive(Clone)]
 pub struct CloudConfig {
@@ -112,8 +134,22 @@ pub struct CloudConfig {
     pub library_effort: String,
     pub build_model: String,
     pub build_effort: String,
+    pub review_model: String,
+    pub review_effort: String,
 }
 impl CloudConfig {
+    /// Whether what an expert builds from new talk is reviewed without the user asking.
+    pub fn reviews(&self) -> bool {
+        self.review_model != OFF
+    }
+    /// The model a review asks, and its effort. With unasked reviews turned off, one the user
+    /// asks for is the builder's.
+    pub fn reviewer(&self) -> (&str, &str) {
+        match self.reviews() {
+            true => (&self.review_model, &self.review_effort),
+            false => (&self.build_model, &self.build_effort),
+        }
+    }
     /// One client is one connection pool: keep it for as long as the calls keep coming.
     pub fn client(&self) -> Result<openrouter_rs::OpenRouterClient, String> {
         openrouter_rs::OpenRouterClient::builder()
@@ -167,6 +203,8 @@ impl CloudConfig {
             library_effort: var("TACIT_LIBRARY_EFFORT", LIBRARY_EFFORT),
             build_model: var("TACIT_BUILD_MODEL", BUILD_MODEL),
             build_effort: var("TACIT_BUILD_EFFORT", BUILD_EFFORT),
+            review_model: var("TACIT_REVIEW_MODEL", REVIEW_MODEL),
+            review_effort: var("TACIT_REVIEW_EFFORT", REVIEW_EFFORT),
         }))
     }
 }

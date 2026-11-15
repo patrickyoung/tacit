@@ -43,6 +43,10 @@ pub const MAX_NOTE: usize = 200;
 /// Instructions kept as standing guidance; the oldest goes first.
 pub const MAX_DIRECTIONS: usize = 20;
 pub const MAX_DIRECTION: usize = 8000;
+/// What one review may find, and the characters of each.
+pub const MAX_REMARKS: usize = 8;
+pub const MAX_REMARK: usize = 300;
+pub const MAX_STRAIN: usize = 24;
 
 /// The parts of a node itself that the user can decide. Any other part is an attribute.
 pub const KIND: &str = "kind";
@@ -67,6 +71,10 @@ pub struct Artifact {
     /// every later turn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub directions: Vec<String>,
+    /// What a second reader found on checking it against what was said. It stands until the
+    /// expert's next turn, which is shown it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remarks: Vec<Remark>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Node {
@@ -117,6 +125,20 @@ pub struct Question {
     /// The notes that call for what it asks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub follows: Vec<String>,
+}
+/// One fault a second reader found in an artifact: a model's reading of it against the talk,
+/// so it is said to the user and to the expert, and decides nothing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Remark {
+    /// What kind of fault: `unsaid`.
+    pub strain: String,
+    /// The nodes it concerns. None when it is about something the artifact leaves out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub about: Vec<String>,
+    pub text: String,
+    /// The thoughts that show it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cites: Vec<u64>,
 }
 
 /// One edit to an artifact.
@@ -361,6 +383,23 @@ impl Question {
         followed(&format!("Question {id}"), &self.follows)
     }
 }
+impl Remark {
+    fn check(&self) -> Result<(), String> {
+        let named = !self.strain.is_empty() && line(&self.strain, MAX_STRAIN);
+        if !named || self.text.is_empty() || !line(&self.text, MAX_REMARK) {
+            return Err(format!(
+                "A remark names its strain and is one line of at most {MAX_REMARK} characters"
+            ));
+        }
+        let mut named = BTreeSet::new();
+        if self.about.len() > MAX_ABOUT || self.about.iter().any(|node| !named.insert(node)) {
+            return Err(format!(
+                "A remark names each node it is about once, and at most {MAX_ABOUT} of them"
+            ));
+        }
+        cited("A remark", &self.cites)
+    }
+}
 
 impl Artifact {
     pub fn node(&self, id: &str) -> Option<&Node> {
@@ -496,6 +535,15 @@ impl Artifact {
             }
             if !asked.insert(&q.id) {
                 return Err(format!("Two questions share the ID {}", q.id));
+            }
+        }
+        if self.remarks.len() > MAX_REMARKS {
+            return Err(format!("A review finds at most {MAX_REMARKS} things"));
+        }
+        for remark in &self.remarks {
+            remark.check()?;
+            if let Some(about) = remark.about.iter().find(|n| !ids.contains(n.as_str())) {
+                return Err(format!("A remark is about {about}, which is not a node"));
             }
         }
         Ok(())
@@ -734,12 +782,24 @@ pub enum ArtifactEvent {
         ops: Vec<Op>,
         note: String,
     },
+    /// What a second reader found wanting in the artifact as it stands, in place of what one
+    /// found before: nothing, when the user puts a review away. It changes an artifact that is
+    /// there, and the expert's next turn, which is shown it, clears it.
+    Reviewed {
+        expert: String,
+        remarks: Vec<Remark>,
+    },
 }
-/// The artifact a turn of `expert` starts from: the one it keeps, or a new one.
+/// The artifact a turn of `expert` starts from: the one it keeps, or a new one. A turn was
+/// shown what the last review found and answers for it, so it starts from none.
 fn kept_by<'a>(current: Option<&'a Artifact>, expert: &str) -> Result<Cow<'a, Artifact>, String> {
     match current {
         Some(a) if a.expert != expert => Err(format!("This artifact is kept by {}", a.expert)),
-        Some(a) => Ok(Cow::Borrowed(a)),
+        Some(a) if a.remarks.is_empty() => Ok(Cow::Borrowed(a)),
+        Some(a) => Ok(Cow::Owned(Artifact {
+            remarks: vec![],
+            ..a.clone()
+        })),
         None => Ok(Cow::Owned(Artifact {
             expert: expert.into(),
             ..Default::default()
@@ -779,6 +839,20 @@ impl ArtifactEvent {
                 next.directions.push(instruction.clone());
                 let over = next.directions.len().saturating_sub(MAX_DIRECTIONS);
                 next.directions.drain(..over);
+                Ok(Some(next))
+            }
+            Self::Reviewed { expert, remarks } => {
+                let Some(current) = current else {
+                    return Err("There is no artifact yet for a review to be of".into());
+                };
+                if current.expert != *expert {
+                    return Err(format!("This artifact is kept by {}", current.expert));
+                }
+                let next = Artifact {
+                    remarks: remarks.clone(),
+                    ..current.clone()
+                };
+                next.validate()?;
                 Ok(Some(next))
             }
             Self::Restored { artifact, .. } => {

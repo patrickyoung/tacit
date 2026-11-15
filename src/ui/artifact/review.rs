@@ -2,7 +2,7 @@
 //! questions the user can answer; what its method finds wanting, which it can be asked to
 //! mend; and what the user told it to keep to. It stands over every view of the artifact.
 use super::*;
-use tacit::expert::Finding;
+use tacit::expert::{Finding, critic};
 
 impl State {
     /// Whether what is told to the composer can be turned to the artifact being read.
@@ -60,15 +60,19 @@ fn wanting(artifact: &Artifact, finding: &Finding) -> (String, String) {
         true => finding.fact.trim_end_matches('.'),
         false => finding.fact.rsplit_once(": ").map_or("", |(says, _)| says),
     };
-    let named = finding.nodes.iter().filter_map(|id| artifact.node(id));
+    (says.to_owned(), names(artifact, &finding.nodes))
+}
+
+/// The names of the nodes a line of the review is about: the first few, and how many more.
+fn names(artifact: &Artifact, ids: &[String]) -> String {
+    let named = ids.iter().filter_map(|id| artifact.node(id));
     let mut names: Vec<&str> = named.map(|node| node.label.as_str()).collect();
     let more = names.len().saturating_sub(4);
     names.truncate(4);
-    let mut names = names.join(" · ");
-    if more > 0 {
-        names = format!("{names} and {more} more");
+    match more {
+        0 => names.join(" · "),
+        more => format!("{} and {more} more", names.join(" · ")),
     }
-    (says.to_owned(), names)
 }
 
 /// One line of the review: a mark, what it says, and under that what it is about.
@@ -92,12 +96,13 @@ fn line(key: String, mark: &str, ink: Color, says: &str, about: &str) -> El {
 }
 
 /// The expert's review of what it built: its open questions, each with the way to answer it,
-/// what its method finds wanting with the way to have that mended, and the user's standing
-/// guidance. With it, whether it lists anything: put away or with nothing to say, it is one
-/// line.
+/// what its method and a second reader find wanting with the way to have that mended, and the
+/// user's standing guidance. With it, whether it lists anything: put away or with nothing to
+/// say, it is one line.
 pub(super) fn review(s: &State, expert: &'static Expert, artifact: &Artifact) -> (El, bool) {
     let findings = expert::findings(expert, artifact, &s.projection.session);
-    let (asked, wants) = (artifact.questions.len(), findings.len());
+    let remarks = &artifact.remarks;
+    let (asked, wants) = (artifact.questions.len(), findings.len() + remarks.len());
     let who = expert.who();
     let mut counts = vec![];
     if asked > 0 {
@@ -107,9 +112,10 @@ pub(super) fn review(s: &State, expert: &'static Expert, artifact: &Artifact) ->
         counts.push(format!("{} to mend", count(wants, "thing")));
     }
     let clear = counts.is_empty();
-    let summary = match clear {
-        true => "nothing open, and its checks pass".to_owned(),
-        false => counts.join(" · "),
+    let summary = match (clear, s.desk.checked(expert, artifact)) {
+        (true, true) => "nothing open, its checks pass and a second reader found no fault".into(),
+        (true, false) => "nothing open, and its checks pass".to_owned(),
+        (false, _) => counts.join(" · "),
     };
     let folded = !s.reviewing(expert);
     let listed = !clear || !artifact.directions.is_empty();
@@ -131,11 +137,23 @@ pub(super) fn review(s: &State, expert: &'static Expert, artifact: &Artifact) ->
             .child(who_says)
             .child(summary.clone().grow(1.0).min_w(0.0).truncate()),
     };
+    let free = s.can_build() && s.desk.busy().is_none();
+    // A second reader can be asked for whenever there is something to read and no review of
+    // it stands. With nothing listed, the one line is where it is asked.
+    let check = (free && remarks.is_empty() && !artifact.nodes.is_empty()).then(|| {
+        let help = format!(
+            "A second reader checks the {} against what was said. Nothing is changed; the conversation goes to the model.",
+            expert.noun()
+        );
+        kit::tool(None, "Check it", "check", move |s| s.check(expert)).help(help)
+    });
     if listed {
         let title = if folded { "Show" } else { "Hide" };
         head = head.child(kit::tool(None, title, "review-fold", move |s| {
             s.fold_review(folded)
         }));
+    } else if let Some(check) = check.clone() {
+        head = head.child(check);
     }
     let mut panel = kit::card(col().key("review"))
         .max_w(MEASURE)
@@ -147,7 +165,31 @@ pub(super) fn review(s: &State, expert: &'static Expert, artifact: &Artifact) ->
         return (panel, false);
     }
     panel = panel.child(summary.pl(28.0).pr(12.0).pb(4.0));
-    let free = s.can_build() && s.desk.busy().is_none();
+    // What can be done about it stands under the count, where a long review never hides it.
+    let mut tools = row().px(6.0).pb(2.0).gap(4.0);
+    if wants > 0 && free {
+        let help = format!(
+            "{who} looks again at what was found. Nothing new is read; the {} goes to the model.",
+            expert.noun()
+        );
+        let mend = kit::tool(Some(Icon::Retry), "Mend these", "mend", move |s| {
+            s.build(expert)
+        });
+        tools = tools.child(mend.help(help));
+    }
+    if !remarks.is_empty() && free {
+        let help = "Puts away what the second reader found. Nothing is changed.";
+        let dismiss = kit::tool(None, "Dismiss", "dismiss", move |s| {
+            s.dismiss_review(expert)
+        });
+        tools = tools.child(dismiss.help(help));
+    }
+    if let Some(check) = check {
+        tools = tools.child(check);
+    }
+    if free && (wants > 0 || !artifact.nodes.is_empty()) {
+        panel = panel.child(tools);
+    }
     for asked in &artifact.questions {
         let answer = (s.can_answer() && free).then(|| {
             let id = asked.id.clone();
@@ -160,22 +202,25 @@ pub(super) fn review(s: &State, expert: &'static Expert, artifact: &Artifact) ->
         });
         panel = panel.child(question(s.library.as_deref(), artifact, asked, answer));
     }
-    if wants > 0 {
+    if !findings.is_empty() {
         panel = panel.child(heading("WHAT THE METHOD FINDS WANTING"));
         for finding in &findings {
             let (says, about) = wanting(artifact, finding);
             let key = format!("finding-{}", finding.strain);
             panel = panel.child(line(key, "!", RED, &says, &about));
         }
-        if free {
-            let help = format!(
-                "{who} looks again at what its checks found. Nothing new is read; the {} goes to the model.",
-                expert.noun()
-            );
-            let mend = kit::tool(Some(Icon::Retry), "Mend these", "mend", move |s| {
-                s.build(expert)
-            });
-            panel = panel.child(row().px(6.0).pb(2.0).child(mend.help(help)));
+    }
+    if !remarks.is_empty() {
+        panel = panel.child(heading("WHAT A SECOND READER FOUND"));
+        for (index, remark) in remarks.iter().enumerate() {
+            // What kind of fault it is, and what it is in, stand under what the reader says.
+            let mut about = critic::label(&remark.strain).to_owned();
+            let named = names(artifact, &remark.about);
+            if !named.is_empty() {
+                about = format!("{about} · {named}");
+            }
+            let key = format!("remark-{index}");
+            panel = panel.child(line(key, "≠", GOLD, &remark.text, &about));
         }
     }
     if !artifact.directions.is_empty() {

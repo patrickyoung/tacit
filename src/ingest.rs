@@ -265,6 +265,11 @@ impl Reader {
     pub(crate) fn connected(&self) -> bool {
         self.runtime.is_some() && self.cloud.is_some()
     }
+    /// Whether what an expert builds is reviewed unasked (`CloudConfig::reviews`).
+    pub(crate) fn reviews(&self) -> bool {
+        let reviews = |(config, _): &(CloudConfig, _)| config.reviews();
+        self.cloud.as_ref().is_some_and(reviews)
+    }
     /// One answer from a model, on this reader's connection, to the request `ask` builds from
     /// the settings. What it cost is added to `usage`. `None` without OpenRouter.
     pub(crate) fn answer(

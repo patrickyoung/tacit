@@ -10812,6 +10812,154 @@ mod tests {
         assert!(rt.find("question-when").is_some() && rt.find("mend").is_some());
     }
     #[test]
+    fn what_a_second_reader_finds_is_read_then_mended_or_put_away() {
+        use tacit::artifact::Remark;
+        use tacit::expert::worker::{Outcome, Response};
+        let mut rt = runtime((1280.0, 860.0));
+        let experts = builder(&mut rt.state);
+        rt.invalidate();
+        let stale = Remark {
+            strain: "stale".into(),
+            about: vec!["owners".into()],
+            text: "Dana stepped back: Lee names the owners.".into(),
+            cites: vec![4],
+        };
+        let missed = Remark {
+            strain: "missed".into(),
+            about: vec![],
+            text: "Nothing holds the Friday review.".into(),
+            cites: vec![2],
+        };
+        // What a worker says of a job, and then that the job is over.
+        let tell =
+            |rt: &mut Runtime<State>, job: u64, said: Vec<Outcome>, failure: Option<&str>| {
+                let done = Outcome::Done {
+                    failure: failure.map(str::to_owned),
+                    spent: String::new(),
+                };
+                for outcome in said.into_iter().chain([done]) {
+                    experts.1.send(Response { job, outcome }).unwrap();
+                }
+                rt.frame(2.0);
+                rt.frame(2.1);
+            };
+        // A plan with nothing open, and the review of it, which arrives before the build ends.
+        let mut parts = first_plan();
+        parts.push(part(serde_json::json!([{"op": "settle", "id": "who"}]), 7));
+        parts.push(Outcome::Reviewed(vec![stale.clone(), missed.clone()]));
+        let built = plan(&mut rt, &experts, parts);
+        let planner = built.expert;
+        assert!(!built.check && built.others.is_empty());
+        let made = |rt: &Runtime<State>| rt.state.artifact(planner).cloned().unwrap();
+        // The review is part of the artifact: journaled, and read where the plan is.
+        assert_eq!(made(&rt).remarks, [stale.clone(), missed]);
+        assert!(reads(&rt, "review", "2 things to mend"));
+        assert!(reads(&rt, "review", "WHAT A SECOND READER FOUND"));
+        assert!(reads(
+            &rt,
+            "remark-0",
+            "Dana stepped back: Lee names the owners."
+        ));
+        // Under each: what kind of fault it is, and the name of what it is in.
+        let named = "Changed since · Name one owner for each decision";
+        assert!(reads(&rt, "remark-0", named));
+        assert!(reads(&rt, "remark-1", "Left out") && !reads(&rt, "review", "owners ·"));
+        // A review that stands is mended or put away. It is not asked for again.
+        assert!(rt.find("mend").is_some() && rt.find("dismiss").is_some());
+        assert!(rt.find("check").is_none());
+        // What it is in is marked where it is read, and says why beside the words it rests on.
+        assert!(reads(&rt, "node-owners", "to mend"));
+        click(&mut rt, "node-owners");
+        let why = "≠ Dana stepped back: Lee names the owners.";
+        assert!(reads(&rt, "sources-owners", why));
+        click(&mut rt, "node-owners");
+
+        // Asked to mend, the expert is sent its plan with the review, and its turn ends it.
+        click(&mut rt, "mend");
+        let asked = experts.0.try_recv().expect("the planner was asked to mend");
+        assert!(!asked.check && asked.instruction.is_none());
+        assert_eq!(
+            asked.current.as_ref().map(|plan| plan.remarks.len()),
+            Some(2)
+        );
+        let mended = serde_json::json!([
+            {"op": "edit", "id": "owners", "attrs": {"owner": "Lee"}},
+        ]);
+        land(&mut rt, &experts, &asked, guided(&asked, mended, ""));
+        assert!(made(&rt).remarks.is_empty() && rt.find("remark-0").is_none());
+        assert!(!shows(&rt, "to mend"));
+        assert_eq!(made(&rt).node("owners").unwrap().attrs["owner"], "Lee");
+        assert!(reads(&rt, "review", "nothing open, and its checks pass"));
+
+        // With no review standing, a second reader can be asked for. Nothing is built.
+        click(&mut rt, "check");
+        let asked = experts.0.try_recv().expect("a second reader was asked for");
+        assert!(asked.check && asked.instruction.is_none());
+        assert_eq!(asked.current, Some(made(&rt)));
+        rt.frame(1.0);
+        assert!(rt.find("check").is_none() && rt.find("artifact-doing").is_some());
+        tell(
+            &mut rt,
+            asked.job,
+            vec![Outcome::Reviewed(vec![stale.clone()])],
+            None,
+        );
+        assert_eq!(made(&rt).remarks, std::slice::from_ref(&stale));
+        assert!(reads(&rt, "review", "1 thing to mend") && rt.find("remark-0").is_some());
+        // Put away, the review is gone and the plan is as it was: no one is asked anything.
+        let before = made(&rt);
+        click(&mut rt, "dismiss");
+        assert!(experts.0.try_recv().is_err());
+        assert!(made(&rt).remarks.is_empty() && rt.find("remark-0").is_none());
+        assert_eq!(
+            (&made(&rt).nodes, made(&rt).seen),
+            (&before.nodes, before.seen)
+        );
+
+        // A reader that finds no fault changes nothing, and the review says it was read.
+        let before = made(&rt);
+        click(&mut rt, "check");
+        let asked = experts.0.try_recv().expect("a second reader was asked for");
+        tell(&mut rt, asked.job, vec![Outcome::Reviewed(vec![])], None);
+        assert_eq!(made(&rt), before);
+        let sound = "nothing open, its checks pass and a second reader found no fault";
+        assert!(reads(&rt, "review", sound));
+        // A remark about what is no longer there is an opinion of something else: dropped.
+        click(&mut rt, "check");
+        let asked = experts.0.try_recv().expect("a second reader was asked for");
+        let gone = Remark {
+            about: vec!["gone".into()],
+            ..stale.clone()
+        };
+        tell(
+            &mut rt,
+            asked.job,
+            vec![Outcome::Reviewed(vec![gone])],
+            None,
+        );
+        assert_eq!(made(&rt), before);
+        assert!(!reads(&rt, "review", sound));
+        // A check that failed says why, and leaves the plan alone.
+        click(&mut rt, "check");
+        let asked = experts.0.try_recv().expect("a second reader was asked for");
+        let why = "The planner's reviewer returned an unreadable answer";
+        tell(&mut rt, asked.job, vec![], Some(why));
+        assert_eq!(made(&rt), before);
+        assert!(reads(&rt, "artifact-failure", why));
+
+        // The next expert is sent what this one made, to agree with it.
+        let asked = process(&mut rt, &experts, first_process());
+        let beside: Vec<&str> = asked.others.iter().map(|made| &*made.expert).collect();
+        assert_eq!(beside, ["planner"]);
+        // Where nothing can be built, no reader can be asked for either.
+        click(&mut rt, "view-plan");
+        assert!(rt.find("check").is_some());
+        rt.state.builder = None;
+        rt.invalidate();
+        rt.frame(3.0);
+        assert!(rt.find("review").is_some() && rt.find("check").is_none());
+    }
+    #[test]
     fn a_question_is_answered_where_it_is_asked_and_what_is_kept_is_listed() {
         let mut rt = runtime((1280.0, 860.0));
         let experts = builder(&mut rt.state);

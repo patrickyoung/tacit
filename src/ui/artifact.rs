@@ -23,7 +23,7 @@ use rune::Span;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tacit::artifact::{Artifact, ArtifactEvent, Link, Node, Question};
+use tacit::artifact::{Artifact, ArtifactEvent, Link, Node, Question, Remark};
 use tacit::expert::{self, Calendar, Expert, Family, Reads, View, day, worker};
 use tacit::knowledge::Library;
 use tacit::output::{self, Format, Place, titled, words};
@@ -120,6 +120,9 @@ pub(super) struct Desk {
     /// Whether each artifact's review is open, where the user chose. Where they did not, it
     /// is open on a page with room for it beside what is read.
     reviews: BTreeMap<&'static str, bool>,
+    /// Each artifact as a second reader last found no fault in it. It says so for as long
+    /// as the artifact stands as it was read.
+    checked: BTreeMap<&'static str, Arc<Artifact>>,
     next: u64,
 }
 impl Desk {
@@ -144,6 +147,11 @@ impl Desk {
     /// What the last build of this expert's artifact spent.
     fn spent(&self, expert: &Expert) -> &str {
         self.spent.get(expert.artifact).map_or("", String::as_str)
+    }
+    /// Whether a second reader found no fault in this artifact as it stands.
+    fn checked(&self, expert: &Expert, artifact: &Artifact) -> bool {
+        let read = self.checked.get(expert.artifact);
+        read.is_some_and(|read| **read == *artifact)
     }
 }
 
@@ -232,9 +240,52 @@ impl State {
         self.desk.told.clear();
         // What was just said is still being split into thoughts, and the build reads it too.
         if self.pending_recordings.is_empty() {
-            self.begin(expert, None);
+            self.begin(expert, None, false);
         } else {
             self.desk.waiting = Some(expert);
+        }
+    }
+    /// Asks a second reader to check an expert's artifact, as it stands, against what was
+    /// said. Nothing is built: what the reader finds is journaled as the artifact's review.
+    pub(super) fn check(&mut self, expert: &'static Expert) {
+        let holds = |artifact: &Arc<Artifact>| !artifact.nodes.is_empty();
+        if !self.can_build() || self.desk.busy().is_some() {
+            return;
+        }
+        if self.artifact(expert).is_some_and(holds) {
+            self.desk.failure.remove(expert.artifact);
+            self.begin(expert, None, true);
+        }
+    }
+    /// Puts away what the last review found, unmended. The artifact is left as it is.
+    pub(super) fn dismiss_review(&mut self, expert: &'static Expert) {
+        let reviewed = |artifact: &Arc<Artifact>| !artifact.remarks.is_empty();
+        if self.read_only || self.replay.is_some() || self.desk.busy().is_some() {
+            return;
+        }
+        if self.artifact(expert).is_some_and(reviewed) {
+            self.reviewed(expert, vec![]);
+        }
+    }
+    /// Journals what a review found as the artifact's review. One that found nothing is
+    /// journaled only where it takes the place of one that did; the app remembers the rest.
+    fn reviewed(&mut self, expert: &'static Expert, remarks: Vec<Remark>) {
+        let Some(current) = self.artifact(expert).cloned() else {
+            return;
+        };
+        if remarks.is_empty() && current.remarks.is_empty() {
+            self.desk.checked.insert(expert.artifact, current);
+            return;
+        }
+        self.desk.checked.remove(expert.artifact);
+        let change = ArtifactEvent::Reviewed {
+            expert: expert.id.into(),
+            remarks,
+        };
+        // A review of what has since changed is dropped: it is an opinion of something else.
+        if change.reduce(Some(&current)).is_ok() {
+            let artifact = expert.artifact.into();
+            let _ = self.dispatch(Event::ArtifactChanged { artifact, change });
         }
     }
     /// Starts the build that waited for what was said to be split. True when the wait is over.
@@ -245,7 +296,7 @@ impl State {
         let Some(expert) = self.desk.waiting.take() else {
             return false;
         };
-        self.begin(expert, None);
+        self.begin(expert, None, false);
         true
     }
     /// What the composer's guidance is for, in a word: the artifact being read, or the map.
@@ -313,7 +364,7 @@ impl State {
             format!("There is no {name} to change yet; {kept}")
         } else {
             self.desk.failure.remove(expert.artifact);
-            self.begin(expert, Some(instruction));
+            self.begin(expert, Some(instruction), false);
             match self.desk.directed() {
                 true => format!("Applying your guidance to the {name}…"),
                 false => format!("{} has stopped; {kept}", expert.who()),
@@ -321,8 +372,9 @@ impl State {
         };
     }
     /// Hands the expert the conversation and its artifact as they stand now, and with
-    /// `instruction` what the user asks of the artifact.
-    fn begin(&mut self, expert: &'static Expert, instruction: Option<String>) {
+    /// `instruction` what the user asks of the artifact. With `check` nothing is built: the
+    /// artifact is read against what was said.
+    fn begin(&mut self, expert: &'static Expert, instruction: Option<String>, check: bool) {
         if !self.can_build() || self.desk.building.is_some() {
             return;
         }
@@ -330,6 +382,8 @@ impl State {
         self.desk.next += 1;
         let stop = Arc::new(AtomicBool::new(false));
         let current = self.artifact(expert).cloned();
+        let made = self.projection.artifacts.values();
+        let others = made.filter(|made| made.expert != expert.id).cloned();
         let request = worker::Request {
             job,
             expert,
@@ -338,6 +392,8 @@ impl State {
             calendar: self.calendar(),
             instruction: instruction.clone(),
             knowledge: self.library.clone(),
+            others: others.collect(),
+            check,
             stop: stop.clone(),
         };
         let sent = |worker: &worker::Worker| worker.send.send(request).is_ok();
@@ -410,6 +466,7 @@ impl State {
                     }
                 }
             }
+            worker::Outcome::Reviewed(remarks) => self.reviewed(expert, remarks),
             worker::Outcome::Done { failure, spent } => self.end_build(failure, spent),
         }
     }
@@ -614,6 +671,28 @@ impl State {
         s.projection.apply(&event).expect("scene change");
         s.direction_mode = true;
         s.desk.told = part.note;
+        s
+    }
+    /// The plan after a second reader checked it against what was said: what they found
+    /// stands in the review, where the planner can be asked to mend it.
+    pub fn reviewed_demo() -> Self {
+        let mut s = Self::plan_demo();
+        let expert = &expert::planner::PLANNER;
+        let remarks = serde_json::json!([
+            {"strain": "unsaid", "about": ["left-out"], "cites": [3, 5],
+                "text": "Nobody said fewer people would be invited. What was said is that people need to feel included, and that everyone is invited just in case."},
+            {"strain": "overstated", "about": ["hosting"], "cites": [9],
+                "text": "Bringing hosting costs down is built as a goal. All that was said is that they have doubled, and that unused servers should be audited."},
+        ]);
+        let event = Event::ArtifactChanged {
+            artifact: expert.artifact.into(),
+            change: ArtifactEvent::Reviewed {
+                expert: expert.id.into(),
+                remarks: serde_json::from_value(remarks).expect("scene remarks"),
+            },
+        };
+        s.projection.apply(&event).expect("scene review");
+        s.desk.picked = Some("left-out".into());
         s
     }
     /// A plan built from the mapped conversation, with the words one task rests on shown.
@@ -979,6 +1058,11 @@ fn value(reads: Option<Reads>, written: &str) -> String {
     let day = day::of(written).filter(|_| reads == Some(Reads::Day));
     day.map_or_else(|| written.to_owned(), |day| day::short(day, None))
 }
+/// What a second reader found in one node.
+fn found<'a>(artifact: &'a Artifact, node: &'a Node) -> impl Iterator<Item = &'a Remark> {
+    let about = |remark: &&Remark| remark.about.contains(&node.id);
+    artifact.remarks.iter().filter(about)
+}
 /// The questions that ask about one node.
 fn asked<'a>(artifact: &'a Artifact, node: &'a Node) -> impl Iterator<Item = &'a Question> {
     let about = |question: &&Question| question.about.contains(&node.id);
@@ -1095,12 +1179,17 @@ fn sources(page: &Page, node: &Node) -> El {
         let question = format!("? {}", question.text);
         sources = sources.child(label(question, 12.5, GOLD).wrap_anywhere());
     }
+    for remark in found(page.artifact, node) {
+        let remark = format!("≠ {}", remark.text);
+        sources = sources.child(label(remark, 12.5, GOLD).wrap_anywhere());
+    }
     sources
 }
 
 /// What is remarked about a node, each in a word or two and in its ink: that the user decided
 /// something of it, that nobody said it, or that a note of theirs calls for it, that what
-/// backed it is gone, and how much is still asked about it.
+/// backed it is gone, how much is still asked about it, and that a second reader found fault
+/// with it.
 fn remarks(page: &Page, node: &Node) -> Vec<(String, Color)> {
     let mut remarks = vec![];
     let decided = !node.kept.is_empty();
@@ -1122,6 +1211,9 @@ fn remarks(page: &Page, node: &Node) -> Vec<(String, Color)> {
     let questions = asked(page.artifact, node).count();
     if questions > 0 {
         remarks.push((count(questions, "question"), GOLD));
+    }
+    if found(page.artifact, node).next().is_some() {
+        remarks.push(("to mend".to_owned(), GOLD));
     }
     remarks
 }

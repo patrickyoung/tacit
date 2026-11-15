@@ -20,6 +20,7 @@ pub mod architect;
 pub mod brief;
 pub mod canvas;
 pub mod cause;
+pub mod critic;
 pub mod day;
 pub mod decision;
 pub mod minutes;

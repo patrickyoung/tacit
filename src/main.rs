@@ -352,6 +352,9 @@ fn main() {
                     *s = ui::State::plan_view_demo("Timeline")
                 }),
                 ("plan-directed", |s| *s = ui::State::directed_demo()),
+                ("plan-reviewed", |s| {
+                    *s = ui::State::reviewed_demo().staffed()
+                }),
                 ("process", |s| *s = ui::State::process_demo().staffed()),
                 ("make", |s| *s = ui::State::make_demo()),
                 ("swot", |s| *s = ui::State::swot_demo().staffed()),

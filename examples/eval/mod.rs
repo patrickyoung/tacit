@@ -4,27 +4,34 @@
 //! knows one expert from another.
 //!
 //! The arguments are the same for all of them:
-//!   [runs=1] [model=MODEL] [effort=low] [part=40] [update=N] [grounded=1] [save=DIR] [trace=1]
+//!   [runs=1] [model=MODEL] [effort=low] [part=40] [update=N] [grounded=1] [review=1] [mend=1]
+//!     [alongside=ID] [save=DIR] [trace=1]
 //!
 //! `update=N` builds from the first N thoughts and then updates with the rest, as a talk that
-//! went on would. `grounded=1` shows the expert the eval's notes, where it has any. `save=DIR`
-//! writes each run as a session a renderer can read. `trace=1` prints what goes to the model
-//! and what it answers.
+//! went on would. `grounded=1` shows the expert the eval's notes, where it has any. `review=1`
+//! has the second reader check what was built (`expert::critic`), and `mend=1` then has the
+//! expert mend what the review found and scores the artifact again. `alongside=ID` first has
+//! another expert build from the same talk and shows its artifact to this one, as the app
+//! does. `save=DIR` writes each run as a session a renderer can read. `trace=1` prints what
+//! goes to the model and what it answers.
 // An eval takes what it needs of the helpers here, and none needs them all.
 #![allow(dead_code)]
+pub mod talks;
+
 use openrouter_rs::{OpenRouterClient, api::chat::Message};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 use tacit::agent::Usage;
-use tacit::artifact::{Artifact, Node, Question};
-use tacit::expert::{self, Calendar, Expert, Job, Part, Progress};
+use tacit::artifact::{Artifact, ArtifactEvent, Node, Question, Remark};
+use tacit::expert::{self, Calendar, Expert, Job, Progress, critic};
 use tacit::knowledge::Library;
 use tacit::model::Session;
 use tacit::organizer::CloudConfig;
 use tacit::timeline::{Event, Journal};
 
 /// One expert's eval.
-pub struct Eval {
+pub struct Eval<'a> {
     pub expert: &'static Expert,
     /// What was said, in the order it was said. Thought 1 is the first.
     pub talk: &'static [&'static str],
@@ -33,7 +40,24 @@ pub struct Eval {
     /// The knowledge base a grounded run is shown, where the eval has one.
     pub notes: Option<fn() -> Library>,
     /// What the artifact built from the talk is held to; a grounded run can be held to more.
-    pub score: fn(&Artifact, bool) -> Vec<Check>,
+    pub score: &'a dyn Fn(&Artifact, bool) -> Vec<Check>,
+}
+
+/// What one run came to.
+pub struct Outcome {
+    /// The checks the artifact must meet and did not, as it was first built.
+    pub short: Vec<&'static str>,
+    /// What a review remarked on, where the run had one.
+    pub remarks: Option<usize>,
+    /// The same checks once the expert had mended what a review found, where it did.
+    pub mended: Option<Vec<&'static str>>,
+    pub cost: f64,
+}
+impl Outcome {
+    /// Whether the artifact the run ended with met everything it must.
+    pub fn met(&self) -> bool {
+        self.mended.as_ref().unwrap_or(&self.short).is_empty()
+    }
 }
 
 struct Args {
@@ -44,6 +68,12 @@ struct Args {
     update: usize,
     /// The expert is shown the eval's notes.
     grounded: bool,
+    /// The second reader checks what was built.
+    review: bool,
+    /// The expert mends what the review found.
+    mend: bool,
+    /// Another expert builds first, and this one is shown its artifact.
+    alongside: Option<&'static Expert>,
     save: Option<String>,
     trace: bool,
 }
@@ -55,6 +85,9 @@ fn args(eval: &Eval, config: &mut CloudConfig) -> Result<Args, String> {
         part: expert::turn::PART,
         update: eval.talk.len(),
         grounded: false,
+        review: false,
+        mend: false,
+        alongside: None,
         save: None,
         trace: false,
     };
@@ -72,10 +105,17 @@ fn args(eval: &Eval, config: &mut CloudConfig) -> Result<Args, String> {
             "part" => args.part = number()?.max(1),
             "update" => args.update = number()?.clamp(1, eval.talk.len()),
             "grounded" => args.grounded = value != "0",
+            "review" => args.review = value != "0",
+            "mend" => args.mend = value != "0",
+            "alongside" => {
+                let other = expert::find(value).filter(|other| other.id != eval.expert.id);
+                args.alongside = Some(other.ok_or(format!("No other expert in {arg}"))?);
+            }
             "save" => args.save = Some(value.into()),
             "trace" => args.trace = value != "0",
-            // Which expert is asked is the eval's own to read, where it has a choice.
-            "expert" => {}
+            // Which expert is asked, and of which talk, is the eval's own to read, where it
+            // has a choice.
+            "expert" | "talk" => {}
             _ => return Err(format!("Unknown argument {arg}")),
         }
     }
@@ -87,7 +127,7 @@ fn args(eval: &Eval, config: &mut CloudConfig) -> Result<Args, String> {
 
 /// What every build of a run needs to reach the model.
 struct Bench<'a> {
-    eval: &'a Eval,
+    eval: &'a Eval<'a>,
     client: &'a OpenRouterClient,
     config: &'a CloudConfig,
     runtime: &'a tokio::runtime::Runtime,
@@ -102,21 +142,41 @@ fn text(message: &Message) -> String {
     message["content"].as_str().unwrap_or_default().to_owned()
 }
 
-/// One build of the artifact from what the session holds, on top of what was built so far.
-/// Each part is kept as the app would journal it.
+/// What a run adds up as it goes: what it spent, and what the app would have journaled.
+#[derive(Default)]
+struct Made {
+    usage: Usage,
+    events: Vec<Event>,
+}
+impl Made {
+    fn keep(&mut self, expert: &Expert, change: ArtifactEvent) {
+        self.events.push(Event::ArtifactChanged {
+            artifact: expert.artifact.into(),
+            change,
+        });
+    }
+}
+
+fn calendar(eval: &Eval) -> Calendar {
+    Calendar {
+        today: Some(eval.today),
+        ..Default::default()
+    }
+}
+
+/// One build of an expert's artifact from what the session holds, on top of what was built so
+/// far and beside what other experts made. Each part is kept as the app would journal it.
 fn build(
     bench: &Bench,
+    expert: &'static Expert,
     session: &Session,
-    current: Option<&Artifact>,
-    usage: &mut Usage,
-    parts: &mut Vec<Part>,
+    (current, others): (Option<&Artifact>, &[Arc<Artifact>]),
+    made: &mut Made,
 ) -> Result<Artifact, String> {
-    let (args, config, expert) = (bench.args, bench.config, bench.eval.expert);
+    let (args, config) = (bench.args, bench.config);
     let who = expert.id.replace('-', " ");
-    let calendar = Calendar {
-        today: Some(bench.eval.today),
-        ..Default::default()
-    };
+    let calendar = calendar(bench.eval);
+    let Made { usage, events } = made;
     let job = Job {
         expert,
         session,
@@ -125,6 +185,7 @@ fn build(
         part: args.part,
         instruction: None,
         knowledge: bench.library,
+        others,
     };
     let informed = job.informed();
     let mut ask = |messages: Vec<Message>| -> Result<String, String> {
@@ -154,12 +215,52 @@ fn build(
                 for op in part.ops.iter().filter(|_| listed) {
                     println!("    {}", serde_json::to_string(op).unwrap_or_default());
                 }
-                parts.push(part);
+                events.push(Event::ArtifactChanged {
+                    artifact: expert.artifact.into(),
+                    change: part.event(expert),
+                });
             }
         }
         Ok(())
     };
     expert::build(&job, &mut ask, &mut report)
+}
+
+/// The second reader's review of an artifact as built, printed as it is kept.
+fn review(
+    bench: &Bench,
+    session: &Session,
+    artifact: &Artifact,
+    usage: &mut Usage,
+) -> Result<Vec<Remark>, String> {
+    let (args, expert) = (bench.args, bench.eval.expert);
+    let (model, effort) = bench.config.reviewer();
+    let mut ask = |messages: Vec<Message>| -> Result<String, String> {
+        if args.trace {
+            let said = messages.last().map(text).unwrap_or_default();
+            println!("\n--- to the reviewer ---\n{said}");
+        }
+        let request = critic::request(model, effort, messages)?;
+        let call = tacit::agent::turn::call(bench.client, &request, expert::turn::PATIENCE, usage);
+        let answer = bench.runtime.block_on(call);
+        if args.trace {
+            println!("\n--- the reviewer ---\n{answer:?}");
+        }
+        answer
+    };
+    let remarks = critic::review(expert, session, artifact, &calendar(bench.eval), &mut ask)?;
+    println!(
+        "\nA second reader ({model}) found {} thing(s).",
+        remarks.len()
+    );
+    for remark in &remarks {
+        let (strain, about, cites) = (&remark.strain, &remark.about, &remark.cites);
+        println!(
+            "  ? {strain} · about {about:?} · cites {cites:?}\n      {}",
+            remark.text
+        );
+    }
+    Ok(remarks)
 }
 
 /// A node as a line names it.
@@ -257,57 +358,63 @@ pub fn clean(name: &'static str, wrong: Vec<String>) -> Check {
     }
 }
 
-/// Writes the talk and the artifact's parts as a session journal, for a renderer to read.
-fn save(eval: &Eval, dir: &Path, session: &Session, parts: &[Part]) -> Result<(), String> {
+/// Passes when two artifacts made from one talk agree on who does a thing and by when: where
+/// a node of each rests on the same thought and both name an owner or a day, some pair of them
+/// names the same. It is reported and no more: two methods may each be right about a thought
+/// that holds two things.
+fn agrees(artifact: &Artifact, other: &Artifact) -> Check {
+    let mut wrong = vec![];
+    for key in ["owner", "due"] {
+        for node in artifact
+            .nodes
+            .iter()
+            .filter(|node| !attr(node, key).is_empty())
+        {
+            let beside = |peer: &&Node| cites(peer, &node.cites) && !attr(peer, key).is_empty();
+            let peers: Vec<&Node> = other.nodes.iter().filter(beside).collect();
+            let same = |peer: &&Node| attr(peer, key).eq_ignore_ascii_case(attr(node, key));
+            if let Some(peer) = peers.first().filter(|_| !peers.iter().any(same)) {
+                let (here, there) = (attr(node, key), attr(peer, key));
+                wrong.push(format!(
+                    "{}: {key} {here}, beside {key} {there}",
+                    named(node)
+                ));
+            }
+        }
+    }
+    clean("agrees with the artifact beside it on who and when", wrong).soft()
+}
+
+/// Writes the talk and what a run would have journaled as a session journal, for a renderer
+/// to read.
+fn save(dir: &Path, session: &Session, events: Vec<Event>) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("Could not save the session: {error}");
     std::fs::create_dir_all(dir).map_err(failed)?;
     let mut journal = Journal::open(&dir.join("session.json"), session.clone()).map_err(failed)?;
-    for (at, part) in parts.iter().enumerate() {
-        let event = Event::ArtifactChanged {
-            artifact: eval.expert.artifact.into(),
-            change: part.event(eval.expert),
-        };
+    for (at, event) in events.into_iter().enumerate() {
         journal.append(at as u64 + 1, event).map_err(failed)?;
     }
     Ok(())
 }
 
-/// One run: the talk is built into an artifact, in one go or as a build and an update, and the
-/// artifact is scored. Says whether it met everything it must.
-fn talk(bench: &Bench, run: usize) -> Result<bool, String> {
-    let (args, eval) = (bench.args, bench.eval);
-    let keep = args.save.as_ref();
-    let keep = keep.map(|dir| Path::new(dir).join(format!("run-{run}")));
-    if let Some(taken) = keep
-        .as_ref()
-        .filter(|dir| dir.join("session.tacit").exists())
-    {
-        return Err(format!("{} already holds a session", taken.display()));
-    }
-    let (mut session, mut usage, mut parts) = (Session::default(), Usage::default(), vec![]);
-    let started = Instant::now();
-    for words in &eval.talk[..args.update] {
-        session.add(words);
-    }
-    let mut artifact = build(bench, &session, None, &mut usage, &mut parts)?;
-    if args.update < eval.talk.len() {
-        for words in &eval.talk[args.update..] {
-            session.add(words);
-        }
-        println!("\n--- the talk goes on ---");
-        artifact = build(bench, &session, Some(&artifact), &mut usage, &mut parts)?;
-    }
-    usage.elapsed = started.elapsed();
-    show(eval, &artifact);
-
-    let found = expert::findings(eval.expert, &artifact, &session);
+/// Shows an artifact and holds it to the eval's checks. Returns those it must meet and did
+/// not.
+fn hold(
+    bench: &Bench,
+    session: &Session,
+    artifact: &Artifact,
+    others: &[Arc<Artifact>],
+) -> Vec<&'static str> {
+    let eval = bench.eval;
+    show(eval, artifact);
+    let found = expert::findings(eval.expert, artifact, session);
     println!("\nThe checks still find {} thing(s).", found.len());
     for finding in &found {
         println!("  - {}", finding.note());
     }
-
     println!();
-    let checks = (eval.score)(&artifact, args.grounded);
+    let mut checks = (eval.score)(artifact, bench.args.grounded);
+    checks.extend(others.iter().map(|other| agrees(artifact, other)));
     for check in &checks {
         let mark = match (check.pass, check.must) {
             (true, _) => "pass",
@@ -319,6 +426,83 @@ fn talk(bench: &Bench, run: usize) -> Result<bool, String> {
             println!("        {wrong}");
         }
     }
+    let short = checks.iter().filter(|check| check.must && !check.pass);
+    short.map(|check| check.name).collect()
+}
+
+/// One run: the talk is built into an artifact, in one go or as a build and an update, and the
+/// artifact is scored; then reviewed and mended, where that was asked for, and scored again.
+fn talk(bench: &Bench, run: usize) -> Result<Outcome, String> {
+    let (args, eval) = (bench.args, bench.eval);
+    let keep = args.save.as_ref();
+    let keep = keep.map(|dir| Path::new(dir).join(format!("run-{run}")));
+    if let Some(taken) = keep
+        .as_ref()
+        .filter(|dir| dir.join("session.tacit").exists())
+    {
+        return Err(format!("{} already holds a session", taken.display()));
+    }
+    let (mut session, mut made) = (Session::default(), Made::default());
+    let started = Instant::now();
+    // What another expert made of the whole talk stands beside this one's from the start.
+    let mut others = vec![];
+    if let Some(other) = args.alongside {
+        let mut whole = Session::default();
+        for words in eval.talk {
+            whole.add(words);
+        }
+        println!("--- first, {} ---", other.who().to_lowercase());
+        others.push(Arc::new(build(
+            bench,
+            other,
+            &whole,
+            (None, &[]),
+            &mut made,
+        )?));
+        println!("\n--- then, {} ---", eval.expert.who().to_lowercase());
+    }
+    for words in &eval.talk[..args.update] {
+        session.add(words);
+    }
+    let mut artifact = build(bench, eval.expert, &session, (None, &others), &mut made)?;
+    if args.update < eval.talk.len() {
+        for words in &eval.talk[args.update..] {
+            session.add(words);
+        }
+        println!("\n--- the talk goes on ---");
+        artifact = build(
+            bench,
+            eval.expert,
+            &session,
+            (Some(&artifact), &others),
+            &mut made,
+        )?;
+    }
+    let short = hold(bench, &session, &artifact, &others);
+    let (mut remarks, mut mended) = (None, None);
+    if args.review || args.mend {
+        let found = review(bench, &session, &artifact, &mut made.usage)?;
+        remarks = Some(found.len());
+        // As the app journals it: a review that found nothing is remembered and not written.
+        if !found.is_empty() {
+            let (expert, remarks) = (eval.expert.id.into(), found.clone());
+            made.keep(eval.expert, ArtifactEvent::Reviewed { expert, remarks });
+        }
+        if args.mend && !found.is_empty() {
+            println!("\n--- the review is mended ---");
+            artifact.remarks = found;
+            artifact = build(
+                bench,
+                eval.expert,
+                &session,
+                (Some(&artifact), &others),
+                &mut made,
+            )?;
+            mended = Some(hold(bench, &session, &artifact, &others));
+        }
+    }
+    let Made { mut usage, events } = made;
+    usage.elapsed = started.elapsed();
     println!(
         "\n{} call(s), {} tokens in, {} out, ${:.4}, {:.1}s",
         usage.calls,
@@ -328,18 +512,33 @@ fn talk(bench: &Bench, run: usize) -> Result<bool, String> {
         usage.elapsed.as_secs_f64()
     );
     if let Some(dir) = keep {
-        save(eval, &dir, &session, &parts)?;
+        save(&dir, &session, events)?;
         let journal = dir.join("session.tacit");
         println!(
             "Saved. To read it: cargo run --example render_text -- {}",
             journal.display()
         );
     }
-    Ok(checks.iter().all(|check| check.pass || !check.must))
+    Ok(Outcome {
+        short,
+        remarks,
+        mended,
+        cost: usage.cost,
+    })
 }
 
 /// Runs the eval as its arguments ask, and fails when a run fell short.
 pub fn run(eval: &Eval) -> Result<(), String> {
+    let outcomes = outcomes(eval)?;
+    let short = outcomes.iter().filter(|outcome| !outcome.met()).count();
+    match short {
+        0 => Ok(()),
+        short => Err(format!("{short} of {} run(s) fell short", outcomes.len())),
+    }
+}
+
+/// Runs the eval as its arguments ask, and says what each run came to.
+pub fn outcomes(eval: &Eval) -> Result<Vec<Outcome>, String> {
     let mut config = CloudConfig::from_env()?.ok_or("OpenRouter is not configured")?;
     let args = args(eval, &mut config)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -366,13 +565,10 @@ pub fn run(eval: &Eval) -> Result<(), String> {
         args: &args,
         library: library.as_ref(),
     };
-    let mut short = 0;
+    let mut outcomes = vec![];
     for run in 1..=args.runs {
         println!("\n=== run {run} of {} ===", args.runs);
-        short += usize::from(!talk(&bench, run)?);
+        outcomes.push(talk(&bench, run)?);
     }
-    if short > 0 {
-        return Err(format!("{short} of {} run(s) fell short", args.runs));
-    }
-    Ok(())
+    Ok(outcomes)
 }
