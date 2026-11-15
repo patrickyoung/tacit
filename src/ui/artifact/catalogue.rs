@@ -187,6 +187,34 @@ fn sketch(family: &Family, w: f32, ink: Color) -> Shape {
                 }
             }
         }
+        Family::Matrix { .. } => {
+            let (names, rows, columns) = (wide * 0.14, 3, 4);
+            let cell = [(wide - names) / columns as f32, tall / rows as f32];
+            for row in 0..rows {
+                let y = pad + row as f32 * cell[1];
+                let name = [names - 5.0, cell[1] - 4.0];
+                shape = block(shape, [pad, y + 2.0], name, ink.alpha(0.3));
+                if row > 0 {
+                    shape = shape.stroke(vec![[pad, y], [pad + wide, y]], 1.0, faint);
+                }
+            }
+            let size = [cell[0] - 10.0, cell[1] - 8.0];
+            let at = |column: usize, row: usize| {
+                let x = pad + names + column as f32 * cell[0];
+                [x, pad + row as f32 * cell[1] + 4.0]
+            };
+            for (column, row) in [(0, 0), (1, 0), (1, 1), (2, 2), (3, 1)] {
+                shape = tile(shape, at(column, row), size, ink);
+            }
+            // A thread from a card to the one in the next column that waits for it.
+            for (from, to) in [((1, 1), (2, 2)), ((2, 2), (3, 1))] {
+                let (a, b) = (at(from.0, from.1), at(to.0, to.1));
+                let (ay, by) = (a[1] + size[1] / 2.0, b[1] + size[1] / 2.0);
+                let turn = a[0] + size[0] + 5.0;
+                let thread = vec![[a[0] + size[0], ay], [turn, ay], [turn, by], [b[0], by]];
+                shape = shape.stroke(thread, 1.25, ink);
+            }
+        }
         Family::Document => {
             let page = [wide * 0.62, tall + 8.0];
             let at = [pad + (wide - page[0]) / 2.0, pad - 4.0];

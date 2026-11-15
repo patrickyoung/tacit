@@ -610,6 +610,233 @@ impl State {
         s
     }
 
+    /// Three teams plan a program increment: what each takes on and when, what waits on whom,
+    /// and the risks. One team is over its capacity, one feature lands before what it waits
+    /// for, and nobody has yet said whether Platform takes on what Payments needs.
+    pub fn increment_demo() -> Self {
+        Self::increment(false)
+    }
+    /// The same increment after the room settled what was open and every team said how sure
+    /// it was: agreed, and then changed by what Platform said next. The review says what
+    /// changed since, and the board marks it.
+    pub fn agreed_demo() -> Self {
+        let mut s = Self::increment(true);
+        let expert = &expert::increment::INCREMENT;
+        let settled = serde_json::json!([
+            {"op": "edit", "id": "secrets", "attrs": {"size": "5"}, "cites": [23, 28]},
+            {"op": "link", "from": "secrets", "to": "it-1", "kind": "lands_in"},
+            {"op": "settle", "id": "secrets-taken"},
+            {"op": "unlink", "from": "apple-pay", "to": "it-1", "kind": "lands_in"},
+            {"op": "link", "from": "apple-pay", "to": "it-3", "kind": "lands_in"},
+            {"op": "unlink", "from": "step-up", "to": "it-3", "kind": "lands_in"},
+            {"op": "link", "from": "step-up", "to": "it-4", "kind": "lands_in"},
+            {"op": "edit", "id": "unsigned", "attrs": {"roam": "accepted"}, "cites": [27, 31]},
+            {"op": "edit", "id": "payments", "attrs": {"confidence": "4"}, "cites": [15, 32]},
+            {"op": "edit", "id": "web", "attrs": {"confidence": "4"}, "cites": [15, 32]},
+            {"op": "edit", "id": "platform", "attrs": {"confidence": "3"}, "cites": [15, 32]},
+        ]);
+        let note = "Settled what was open and took in how sure each team is.";
+        s.made(
+            expert,
+            settled,
+            note,
+            "2 model calls and 9870 tokens, $0.0221",
+        );
+        s.agree(expert, true);
+        let slipped = serde_json::json!([
+            {"op": "unlink", "from": "load-rig", "to": "it-3", "kind": "lands_in"},
+            {"op": "link", "from": "load-rig", "to": "it-4", "kind": "lands_in"},
+            {"op": "edit", "id": "load-rig", "cites": [22, 33]},
+            {"op": "edit", "id": "platform", "attrs": {"capacity": "20"}, "cites": [15, 32, 33]},
+        ]);
+        let note =
+            "Moved the load test rig to iteration four and took Platform down to twenty points.";
+        s.made(
+            expert,
+            slipped,
+            note,
+            "3 model calls and 14120 tokens, $0.0317",
+        );
+        s
+    }
+    fn increment(later: bool) -> Self {
+        let mut lines = vec![
+            (
+                "The increment is four iterations of two weeks, the first starts on the fourth of January.",
+                "Four iterations",
+            ),
+            (
+                "Payments can take twenty points an iteration, Web thirty and Platform twenty-four.",
+                "What each team can take",
+            ),
+            (
+                "Payments commits to card tokenisation being live, the business owners gave it a nine.",
+                "Tokenisation live",
+            ),
+            (
+                "The card vault is thirteen points in iteration one, then the tokenisation API, eight points, in iteration two.",
+                "Vault, then the API",
+            ),
+            (
+                "Refunds through the API is thirteen and the 3-D Secure step-up is eight, both in iteration three.",
+                "Refunds and step-up",
+            ),
+            (
+                "Web commits to the checkout rebuilt on the new API, value eight. The new checkout page is thirteen points in iteration two and it needs the tokenisation API.",
+                "Checkout on the new API",
+            ),
+            (
+                "Saved cards is a stretch for us, value five: eight points in iteration two, once the vault is there.",
+                "Saved cards, a stretch",
+            ),
+            (
+                "We would like the Apple Pay button in iteration one, five points, but it needs the tokenisation API too.",
+                "Apple Pay early",
+            ),
+            (
+                "Platform commits to zero-downtime deploys, value seven. Blue-green deploys is thirteen points in iteration one and the load test rig is eight in iteration three.",
+                "Zero-downtime deploys",
+            ),
+            (
+                "The vault needs a secrets store for the card keys from Platform.",
+                "Vault needs a secrets store",
+            ),
+            (
+                "The beta goes to the pilot merchants on the tenth of February, and it needs the new checkout page and the load test rig.",
+                "Beta on 10 February",
+            ),
+            (
+                "Scheme certification might slip. Priya owns that one.",
+                "Certification might slip",
+            ),
+            (
+                "Only Tom knows the vault code. We mitigate it by pairing Ana with him from iteration one.",
+                "Only Tom knows the vault",
+            ),
+            (
+                "The pilot merchants have not signed yet.",
+                "Merchants not signed",
+            ),
+        ];
+        if later {
+            lines.extend([
+                (
+                    "Platform takes the secrets store in iteration one, it is five points.",
+                    "Platform takes the secrets store",
+                ),
+                (
+                    "Then the Apple Pay button moves to iteration three.",
+                    "Apple Pay moves",
+                ),
+                (
+                    "The step-up goes to iteration four, so Payments is not over.",
+                    "Step-up moves",
+                ),
+                (
+                    "We accept the risk that the pilot merchants have not signed.",
+                    "Risk accepted",
+                ),
+                (
+                    "Fist of five: Payments four, Web four, Platform three.",
+                    "The confidence vote",
+                ),
+                (
+                    "Platform lost a person: we are down to twenty points, and the load test rig slips to iteration four.",
+                    "Platform lost a person",
+                ),
+            ]);
+        }
+        let mut s = Self::talked("The increment", &lines);
+        let ops = serde_json::json!([
+            {"op": "title", "title": "The payments increment"},
+            {"op": "add", "id": "payments", "kind": "team", "label": "Payments",
+                "attrs": {"capacity": "20"}, "cites": [15]},
+            {"op": "add", "id": "web", "kind": "team", "label": "Web",
+                "attrs": {"capacity": "30"}, "cites": [15]},
+            {"op": "add", "id": "platform", "kind": "team", "label": "Platform",
+                "attrs": {"capacity": "24"}, "cites": [15]},
+            {"op": "add", "id": "it-1", "kind": "iteration", "label": "Iteration 1",
+                "attrs": {"start": "2027-01-04", "end": "2027-01-15"}, "cites": [14]},
+            {"op": "add", "id": "it-2", "kind": "iteration", "label": "Iteration 2",
+                "attrs": {"start": "2027-01-18", "end": "2027-01-29"}, "cites": [14]},
+            {"op": "add", "id": "it-3", "kind": "iteration", "label": "Iteration 3",
+                "attrs": {"start": "2027-02-01", "end": "2027-02-12"}, "cites": [14]},
+            {"op": "add", "id": "it-4", "kind": "iteration", "label": "Iteration 4",
+                "attrs": {"start": "2027-02-15", "end": "2027-02-26"}, "cites": [14]},
+            {"op": "add", "id": "tokenised", "kind": "objective", "parent": "payments",
+                "label": "Card tokenisation is live",
+                "attrs": {"value": "9", "commitment": "committed"}, "cites": [16]},
+            {"op": "add", "id": "vault", "kind": "feature", "parent": "tokenised",
+                "label": "Card vault", "attrs": {"size": "13"}, "cites": [17]},
+            {"op": "add", "id": "token-api", "kind": "feature", "parent": "tokenised",
+                "label": "Tokenisation API", "attrs": {"size": "8"}, "cites": [17]},
+            {"op": "add", "id": "refunds", "kind": "feature", "parent": "payments",
+                "label": "Refunds through the API", "attrs": {"size": "13"}, "cites": [18]},
+            {"op": "add", "id": "step-up", "kind": "feature", "parent": "payments",
+                "label": "3-D Secure step-up", "attrs": {"size": "8"}, "cites": [18]},
+            {"op": "add", "id": "rebuilt", "kind": "objective", "parent": "web",
+                "label": "Checkout is rebuilt on the new API",
+                "attrs": {"value": "8", "commitment": "committed"}, "cites": [19]},
+            {"op": "add", "id": "checkout", "kind": "feature", "parent": "rebuilt",
+                "label": "New checkout page", "attrs": {"size": "13"}, "cites": [19]},
+            {"op": "add", "id": "apple-pay", "kind": "feature", "parent": "rebuilt",
+                "label": "Apple Pay button", "attrs": {"size": "5"}, "cites": [21]},
+            {"op": "add", "id": "returning", "kind": "objective", "parent": "web",
+                "label": "Returning customers pay with a saved card",
+                "attrs": {"value": "5", "commitment": "uncommitted"}, "cites": [20]},
+            {"op": "add", "id": "saved-cards", "kind": "feature", "parent": "returning",
+                "label": "Saved cards at checkout", "attrs": {"size": "8"}, "cites": [20]},
+            {"op": "add", "id": "no-downtime", "kind": "objective", "parent": "platform",
+                "label": "Deploys cause no downtime",
+                "attrs": {"value": "7", "commitment": "committed"}, "cites": [22]},
+            {"op": "add", "id": "blue-green", "kind": "feature", "parent": "no-downtime",
+                "label": "Blue-green deploys", "attrs": {"size": "13"}, "cites": [22]},
+            {"op": "add", "id": "load-rig", "kind": "feature", "parent": "platform",
+                "label": "Load test rig", "attrs": {"size": "8"}, "cites": [22]},
+            {"op": "add", "id": "secrets", "kind": "feature", "parent": "platform",
+                "label": "Secrets store for the card keys", "cites": [23]},
+            {"op": "add", "id": "beta", "kind": "milestone", "label": "Beta to the pilot merchants",
+                "attrs": {"due": "2027-02-10"}, "cites": [24]},
+            {"op": "add", "id": "certification", "kind": "risk", "parent": "tokenised",
+                "label": "Scheme certification might slip",
+                "attrs": {"roam": "owned", "owner": "Priya"}, "cites": [25]},
+            {"op": "add", "id": "one-engineer", "kind": "risk", "parent": "vault",
+                "label": "Only Tom knows the vault code",
+                "body": "Ana pairs with him from iteration one.",
+                "attrs": {"roam": "mitigated"}, "cites": [26]},
+            {"op": "add", "id": "unsigned", "kind": "risk",
+                "label": "The pilot merchants have not signed", "cites": [27]},
+            {"op": "link", "from": "vault", "to": "it-1", "kind": "lands_in"},
+            {"op": "link", "from": "token-api", "to": "it-2", "kind": "lands_in"},
+            {"op": "link", "from": "refunds", "to": "it-3", "kind": "lands_in"},
+            {"op": "link", "from": "step-up", "to": "it-3", "kind": "lands_in"},
+            {"op": "link", "from": "checkout", "to": "it-2", "kind": "lands_in"},
+            {"op": "link", "from": "apple-pay", "to": "it-1", "kind": "lands_in"},
+            {"op": "link", "from": "saved-cards", "to": "it-2", "kind": "lands_in"},
+            {"op": "link", "from": "blue-green", "to": "it-1", "kind": "lands_in"},
+            {"op": "link", "from": "load-rig", "to": "it-3", "kind": "lands_in"},
+            {"op": "link", "from": "beta", "to": "it-3", "kind": "lands_in"},
+            {"op": "link", "from": "token-api", "to": "vault", "kind": "depends_on"},
+            {"op": "link", "from": "checkout", "to": "token-api", "kind": "depends_on"},
+            {"op": "link", "from": "saved-cards", "to": "vault", "kind": "depends_on"},
+            {"op": "link", "from": "apple-pay", "to": "token-api", "kind": "depends_on"},
+            {"op": "link", "from": "vault", "to": "secrets", "kind": "depends_on"},
+            {"op": "link", "from": "beta", "to": "checkout", "kind": "depends_on"},
+            {"op": "link", "from": "beta", "to": "load-rig", "kind": "depends_on"},
+            {"op": "ask", "id": "secrets-taken", "about": ["secrets"],
+                "text": "Does Platform take on the secrets store, and in which iteration? The card vault waits for it.",
+                "cites": [23]},
+        ]);
+        let note = "Laid out what three teams take on over four iterations, what waits on whom, and three risks.";
+        s.made(
+            &expert::increment::INCREMENT,
+            ops,
+            note,
+            "1 model call and 5210 tokens, $0.0118",
+        );
+        s
+    }
+
     /// A brief written from the talk: a proposal to pilot a four-day week.
     pub fn brief_demo() -> Self {
         let mut s = Self::talked(

@@ -4340,6 +4340,7 @@ fn every_expert_is_offered_in_its_place_and_keeps_an_artifact_of_its_own() {
         offered.collect::<Vec<_>>(),
         [
             ("planner", "plan"),
+            ("increment-planner", "increment"),
             ("process-designer", "process"),
             ("minute-taker", "minutes"),
             ("decision-analyst", "decision"),
@@ -4549,6 +4550,23 @@ fn every_definition_holds_together() {
                         reaches(bones, &[head]) && reaches(causes, &[bones]),
                         "{name}"
                     );
+                }
+                Family::Matrix {
+                    rows,
+                    columns,
+                    cards,
+                    places,
+                    arrows,
+                    load,
+                } => {
+                    for kinds in [rows, columns, cards] {
+                        assert!(!kinds.is_empty() && kinds.iter().all(kind), "{name}");
+                    }
+                    assert!(link(places) && link(arrows), "{name}");
+                    // What a cell comes to is counted on its cards, against what its row holds.
+                    if let Some((sums, limit)) = load {
+                        assert!(holds(cards, sums) && holds(rows, limit), "{name}");
+                    }
                 }
             }
         }
@@ -5683,4 +5701,245 @@ fn a_build_is_sent_what_the_other_experts_made_and_stops_when_told_to() {
     let work = worked(&request, true, vec![]);
     assert_eq!(work.failure.as_deref(), Some("The build was stopped"));
     assert!(work.asked.is_empty() && work.told.is_empty());
+}
+
+fn lands(from: &str, to: &str) -> Op {
+    link(from, to, "lands_in", "")
+}
+fn leaves(from: &str, to: &str) -> Op {
+    Op::Unlink {
+        from: from.into(),
+        to: to.into(),
+        kind: "lands_in".into(),
+    }
+}
+/// A feature of this many points, named as its id is.
+fn feature(id: &str, points: &str, under: &str) -> Op {
+    with(
+        &[("size", points)],
+        node(id, "feature", id, Some(under), &[1]),
+    )
+}
+/// An increment its planner finds nothing wanting in: two teams over two iterations, each
+/// loaded within its capacity, and a feature of one that waits for a feature of the other.
+fn train() -> Vec<Op> {
+    let team = |id: &str, name: &str| node(id, "team", name, None, &[1]);
+    vec![
+        with(&[("capacity", "20")], team("pay", "Payments")),
+        with(&[("capacity", "30")], team("web", "Web")),
+        add("it-1", "iteration", "Iteration 1", None, &[1]),
+        add("it-2", "iteration", "Iteration 2", None, &[1]),
+        add(
+            "safe",
+            "objective",
+            "Cards are tokenised",
+            Some("pay"),
+            &[1],
+        ),
+        feature("vault", "13", "safe"),
+        feature("api", "8", "safe"),
+        feature("checkout", "13", "web"),
+        lands("vault", "it-1"),
+        lands("api", "it-2"),
+        lands("checkout", "it-2"),
+        depends("checkout", "api"),
+    ]
+}
+/// What the increment planner finds wanting in the train after these edits more.
+fn rides(more: &[Op]) -> Vec<String> {
+    use expert::increment::INCREMENT;
+    wants(&INCREMENT, &[train(), more.to_vec()].concat())
+}
+
+#[test]
+fn a_team_is_loaded_no_further_than_its_capacity_in_any_iteration() {
+    use expert::increment::INCREMENT;
+    assert_eq!(rides(&[]), NOTHING);
+    // Thirteen and eight in one iteration are more than Payments' twenty.
+    let both = [leaves("api", "it-2"), lands("api", "it-1")];
+    assert_eq!(rides(&both), ["over_capacity: vault, api"]);
+    let over = keeps(&INCREMENT, &[train(), both.to_vec()].concat());
+    let found = expert::findings(&INCREMENT, &over, &talk(&["What was said."]));
+    let says = "These load a team past its capacity (Payments has 21 of 20 in Iteration 1)";
+    assert!(found[0].fact.starts_with(says), "{}", found[0].fact);
+    assert!(
+        found[0]
+            .advice
+            .starts_with("Do not move a feature yourself.")
+    );
+    // Exactly its capacity is not over it.
+    let fits = [both.to_vec(), vec![set("api", &[("size", "7")])]].concat();
+    assert_eq!(rides(&fits), NOTHING);
+    // What the team gives up is the room's to say: once asked, it is not found again.
+    for about in ["pay", "vault"] {
+        let gives = ask("gives", &[about], "What does Payments give up?", &[1]);
+        let asked = [both.to_vec(), vec![gives]].concat();
+        assert_eq!(rides(&asked), NOTHING, "{about}");
+    }
+    // A team that gave no capacity is never over it.
+    let free = [
+        add("ops", "team", "Platform", None, &[1]),
+        feature("deploys", "40", "ops"),
+        lands("deploys", "it-1"),
+    ];
+    assert_eq!(rides(&free), NOTHING);
+}
+
+#[test]
+fn a_feature_lands_no_earlier_than_what_it_waits_for() {
+    // The checkout waits for the API, and would be done an iteration before it.
+    let early = [leaves("checkout", "it-2"), lands("checkout", "it-1")];
+    assert_eq!(rides(&early), ["early: checkout"]);
+    // Which of the two moves is the teams' to say: asked about either, it is not found.
+    for about in ["checkout", "api"] {
+        let which = ask("which", &[about], "Which of the two moves?", &[1]);
+        let asked = [early.to_vec(), vec![which]].concat();
+        assert_eq!(rides(&asked), NOTHING, "{about}");
+    }
+}
+
+#[test]
+fn what_another_team_waits_for_is_taken_on_once_its_team_gives_it_an_iteration() {
+    // Payments needs a rig that Web would build, and Web has not said when.
+    let needed = [feature("rig", "5", "web"), depends("api", "rig")];
+    assert_eq!(rides(&needed), ["not_accepted: rig"]);
+    let taken = [needed.to_vec(), vec![lands("rig", "it-1")]].concat();
+    assert_eq!(rides(&taken), NOTHING);
+    let whether = ask("takes", &["rig"], "Does Web take on the rig?", &[1]);
+    assert_eq!(rides(&[needed.to_vec(), vec![whether]].concat()), NOTHING);
+    // A team's own feature in no iteration is only short of one.
+    let own = [feature("audit", "3", "pay"), depends("api", "audit")];
+    assert_eq!(rides(&own), ["no_iteration: audit"]);
+    let when = ask("when", &["audit"], "When is the audit log done?", &[1]);
+    assert_eq!(rides(&[own.to_vec(), vec![when]].concat()), NOTHING);
+    // A board nobody put a card on is not short of any.
+    use expert::increment::INCREMENT;
+    let bare = [
+        add("pay", "team", "Payments", None, &[1]),
+        add("it-1", "iteration", "Iteration 1", None, &[1]),
+        feature("vault", "13", "pay"),
+    ];
+    assert_eq!(wants(&INCREMENT, &bare), NOTHING);
+}
+
+#[test]
+fn a_feature_wants_a_size_where_its_team_counts_what_it_carries() {
+    let bare = |id: &str, under: &str| add(id, "feature", id, Some(under), &[1]);
+    let placed = [bare("refunds", "pay"), lands("refunds", "it-2")];
+    assert_eq!(rides(&placed), ["no_size: refunds"]);
+    let sized = [placed.to_vec(), vec![set("refunds", &[("size", "5")])]].concat();
+    assert_eq!(rides(&sized), NOTHING);
+    let much = ask("much", &["refunds"], "How big are refunds?", &[1]);
+    assert_eq!(rides(&[placed.to_vec(), vec![much]].concat()), NOTHING);
+    // A team that gave no capacity counts nothing.
+    let free = [
+        add("ops", "team", "Platform", None, &[1]),
+        bare("deploys", "ops"),
+        lands("deploys", "it-1"),
+    ];
+    assert_eq!(rides(&free), NOTHING);
+}
+
+#[test]
+fn a_risk_is_dealt_with_and_one_that_is_owned_names_its_owner() {
+    let risk = add("cert", "risk", "Certification may slip", Some("safe"), &[1]);
+    assert_eq!(rides(std::slice::from_ref(&risk)), ["not_roamed: cert"]);
+    let dealt = |pairs: &[(&str, &str)]| rides(&[risk.clone(), set("cert", pairs)]);
+    for roam in ["resolved", "accepted", "mitigated"] {
+        assert_eq!(dealt(&[("roam", roam)]), NOTHING, "{roam}");
+    }
+    assert_eq!(dealt(&[("roam", "owned")]), ["no_risk_owner: cert"]);
+    assert_eq!(dealt(&[("roam", "owned"), ("owner", "Priya")]), NOTHING);
+    let what = ask("what", &["cert"], "What is done about certification?", &[1]);
+    assert_eq!(rides(&[risk.clone(), what]), NOTHING);
+
+    // What was done about it is one of the four words, and a count is a whole number.
+    use expert::increment::INCREMENT;
+    let made = keeps(&INCREMENT, &[train(), vec![risk]].concat());
+    let said = talk(&["What was said."]);
+    let odd = [
+        set("cert", &[("roam", "ignored")]),
+        set("pay", &[("capacity", "about twenty")]),
+        set("safe", &[("commitment", "stretch")]),
+    ];
+    let outcome = tries(&INCREMENT, &made, &said, &odd);
+    assert_eq!(outcome.rejected.len(), 3, "{:?}", reasons(&outcome));
+    let fine = [
+        set("cert", &[("roam", "accepted")]),
+        set("pay", &[("capacity", "24"), ("confidence", "4")]),
+        set("safe", &[("commitment", "uncommitted"), ("value", "8")]),
+    ];
+    let outcome = tries(&INCREMENT, &made, &said, &fine);
+    assert_eq!(reasons(&outcome), NOTHING);
+}
+
+#[test]
+fn an_objective_is_served_by_a_feature() {
+    let hollow = add(
+        "fast",
+        "objective",
+        "Checkout in two taps",
+        Some("web"),
+        &[1],
+    );
+    assert_eq!(rides(std::slice::from_ref(&hollow)), ["no_feature: fast"]);
+    let served = [hollow.clone(), moved("checkout", Some("fast"))];
+    assert_eq!(rides(&served), NOTHING);
+    let how = ask("how", &["fast"], "What delivers two taps?", &[1]);
+    assert_eq!(rides(&[hollow, how]), NOTHING);
+}
+
+#[test]
+fn every_team_votes_once_one_has_and_a_low_vote_is_not_passed_over() {
+    use expert::increment::INCREMENT;
+    // Before the vote nobody is short of one.
+    assert_eq!(rides(&[]), NOTHING);
+    let pay = set("pay", &[("confidence", "4")]);
+    assert_eq!(rides(std::slice::from_ref(&pay)), ["no_vote: web"]);
+    let vote = |vote: &str| rides(&[pay.clone(), set("web", &[("confidence", vote)])]);
+    assert_eq!(vote("2"), ["low_confidence: web"]);
+    assert_eq!(vote("3"), NOTHING);
+    // A low vote is not answered by a question about something else of the team: only by
+    // one about the teams that doubt, and nothing else.
+    let doubt = |about: &[&str]| {
+        let low = set("web", &[("confidence", "2")]);
+        rides(&[
+            pay.clone(),
+            low,
+            ask("doubt", about, "What would change it?", &[1]),
+        ])
+    };
+    assert_eq!(doubt(&["web", "pay"]), ["low_confidence: web"]);
+    assert_eq!(doubt(&["web", "checkout"]), ["low_confidence: web"]);
+    assert_eq!(doubt(&["web"]), NOTHING);
+
+    // The agreement is kept with each team's vote, and with what was still open.
+    let said = talk(&["What was said."]);
+    let line = |more: &[Op]| {
+        let made = keeps(&INCREMENT, &[train(), more.to_vec()].concat());
+        expert::signed(&INCREMENT, &made, &said)
+    };
+    assert_eq!(line(&[]), "");
+    let votes = [pay.clone(), set("web", &[("confidence", "3")])];
+    assert_eq!(line(&votes), "Confidence: Payments 4, Web 3.");
+    let risk = add("cert", "risk", "Certification may slip", None, &[1]);
+    let open = [votes.to_vec(), vec![risk.clone()]].concat();
+    let reads = "Confidence: Payments 4, Web 3. Agreed with 1 thing to mend.";
+    assert_eq!(line(&open), reads);
+    let asked = [
+        vec![pay, risk],
+        vec![ask("what", &["cert"], "What is done about it?", &[1])],
+        vec![ask("vote", &["web"], "What does Web vote?", &[1])],
+    ];
+    let reads = "Confidence: Payments 4. Agreed with 2 open questions.";
+    assert_eq!(line(&asked.concat()), reads);
+    // An expert whose method has nobody vote says only what was open.
+    let plan = made(&[add("launch", "goal", "Open the shop", None, &[1])]);
+    assert_eq!(expert::signed(&PLANNER, &plan, &said), "");
+    let wanting = made(&[
+        add("launch", "goal", "Open the shop", None, &[1]),
+        add("lease", "task", "Sign the lease", Some("launch"), &[1]),
+    ]);
+    let reads = "Agreed with 1 thing to mend.";
+    assert_eq!(expert::signed(&PLANNER, &wanting, &said), reads);
 }

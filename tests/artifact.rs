@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use tacit::artifact::{self, Artifact, ArtifactEvent, Link, Node, Op, Question, replay, step};
+use tacit::artifact::{Agreement, MAX_REMOVED, MAX_SIGNED};
 use tacit::artifact::{MAX_ABOUT, MAX_DIRECTION, MAX_DIRECTIONS, MAX_REMARK, MAX_REMARKS, Remark};
 
 fn node(id: &str, kind: &str, label: &str, parent: Option<&str>, cites: &[u64]) -> Node {
@@ -675,6 +676,11 @@ fn journaled_edits_serialise_to_the_same_bytes_for_good() {
         r#"{"kind":"restored","artifact":{"expert":"planner","title":"Shop launch","nodes":[{"id":"launch","kind":"goal","label":"Open the shop","cites":[1]},{"id":"insure","kind":"task","label":"Take out insurance","parent":"launch","follows":["k4d1aa"]},{"id":"till","kind":"task","label":"Set up a till","parent":"launch","cites":[4],"follows":["k4d1aa","k9e0b2"],"kept":["label"]}],"links":[],"questions":[{"id":"who-insures","about":["insure"],"text":"Who takes out the insurance?","follows":["k4d1aa"]},{"id":"who-pays","text":"Who pays?","cites":[4],"follows":["k9e0b2"]}],"seen":12},"reason":"undo"}"#.to_string(),
         r#"{"kind":"reviewed","expert":"planner","remarks":[{"strain":"stale","about":["fit-out"],"text":"Fit out the shop is Sam's; Lena took it over.","cites":[4,7]},{"strain":"missed","text":"Nothing holds the till that was asked for.","cites":[5]},{"strain":"doubled","about":["launch","fit-out"],"text":"These are one thing said twice."}]}"#.to_string(),
         r#"{"kind":"reviewed","expert":"planner","remarks":[]}"#.to_string(),
+        r#"{"kind":"agreed","expert":"planner","agreed":true,"note":"Confidence: Payments 4, Web 3. Agreed with 1 open question."}"#.to_string(),
+        r#"{"kind":"agreed","expert":"planner","agreed":true}"#.to_string(),
+        r#"{"kind":"agreed","expert":"planner","agreed":false}"#.to_string(),
+        r#"{"kind":"restored","artifact":{"expert":"planner","title":"Shop launch","nodes":[{"id":"launch","kind":"goal","label":"Open the shop","cites":[1]}],"links":[],"questions":[],"seen":12,"agreed":{"note":"Agreed with 1 open question.","changed":["launch"],"removed":["Fit out the shop"]}},"reason":"undo"}"#.to_string(),
+        r#"{"kind":"restored","artifact":{"expert":"planner","title":"Shop launch","nodes":[{"id":"launch","kind":"goal","label":"Open the shop","cites":[1]}],"links":[],"questions":[],"seen":12,"agreed":{}},"reason":"undo"}"#.to_string(),
         r#"{"kind":"restored","artifact":{"expert":"planner","title":"Shop launch","nodes":[{"id":"launch","kind":"goal","label":"Open the shop in December","cites":[1]}],"links":[],"questions":[],"seen":12,"directions":["Keep every label short."],"remarks":[{"strain":"unsaid","about":["launch"],"text":"Nobody said December.","cites":[1]}]},"reason":"undo"}"#.to_string(),
     ];
     for journaled in events {
@@ -1104,4 +1110,145 @@ fn a_remark_that_breaks_the_review_is_refused_with_a_reason() {
     let mut damaged = plan.clone();
     damaged.remarks = vec![remark("stale", &["gone"], "Gone.", &[])];
     assert!(restored(Some(&damaged)).reduce(Some(&plan)).is_err());
+}
+
+fn agreed(agreed: bool, note: &str) -> ArtifactEvent {
+    ArtifactEvent::Agreed {
+        expert: "planner".into(),
+        agreed,
+        note: note.into(),
+    }
+}
+/// The ids an agreement marks as changed since.
+fn changed(artifact: &Artifact) -> Vec<&str> {
+    let agreed = artifact.agreed.as_ref().unwrap();
+    agreed.changed.iter().map(String::as_str).collect()
+}
+
+#[test]
+fn an_agreement_is_the_user_s_word_and_changes_nothing_else() {
+    let plan = plan();
+    let note = "Agreed with 1 open question.";
+    let stands = agreed(true, note).reduce(Some(&plan)).unwrap().unwrap();
+    let kept = stands.agreed.clone().unwrap();
+    assert!(kept.note == note && kept.stands());
+    let untouched = Artifact {
+        agreed: None,
+        ..stands.clone()
+    };
+    assert_eq!(untouched, plan);
+    // With nothing open there is nothing to say of it, and it is agreed all the same.
+    let bare = agreed(true, "").reduce(Some(&plan)).unwrap().unwrap();
+    assert_eq!(bare.agreed, Some(Agreement::default()));
+    // A review is no change to what was agreed.
+    let found = reviewed(review()).reduce(Some(&stands)).unwrap().unwrap();
+    assert_eq!(found.agreed, stands.agreed);
+    // Opened again, it is as it was before anyone agreed.
+    let open = agreed(false, "").reduce(Some(&stands)).unwrap();
+    assert_eq!(open, Some(plan.clone()));
+    // An artifact nobody agreed is journaled as it always was.
+    let bytes = serde_json::to_string(&plan).unwrap();
+    assert!(!bytes.contains("agreed"), "{bytes}");
+}
+
+#[test]
+fn what_a_turn_changes_after_an_agreement_is_marked_until_it_is_agreed_again() {
+    let stands = agreed(true, "").reduce(Some(&plan())).unwrap().unwrap();
+    // A turn that changes nothing leaves the agreement standing.
+    let same = built(vec![], stands.seen).reduce(Some(&stands)).unwrap();
+    assert_eq!(same.as_ref(), Some(&stands));
+    // What a turn rewords, adds or links is changed. A link is its first end's.
+    let turn = vec![
+        relabel("sign-lease", "Sign a two-year lease"),
+        add("till", "task", "Set up a till", Some("stock"), &[5]),
+        depends("order-stock", "sign-lease"),
+    ];
+    let next = built(turn, stands.seen).reduce(Some(&stands)).unwrap();
+    let next = next.unwrap();
+    assert_eq!(changed(&next), ["order-stock", "sign-lease", "till"]);
+    assert!(!next.agreed.as_ref().unwrap().stands());
+    // So is what the user has moved, or given another value.
+    let told = vec![
+        moved("till", Some("premises")),
+        set("launch", &[("due", "2026-12-01")]),
+    ];
+    let next = guided("The till is part of the premises.", told)
+        .reduce(Some(&next))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        changed(&next),
+        ["launch", "order-stock", "sign-lease", "till"]
+    );
+    // What is taken out is named, and is no longer counted as changed.
+    let cut = built(vec![remove("till"), remove("fit-out")], next.seen);
+    let cut = cut.reduce(Some(&next)).unwrap().unwrap();
+    assert_eq!(changed(&cut), ["launch", "order-stock", "sign-lease"]);
+    let gone = &cut.agreed.as_ref().unwrap().removed;
+    assert_eq!(gone, &["Fit out the shop", "Set up a till"]);
+    // No copy of what was agreed is kept: a change put back is still a change.
+    let back = built(vec![relabel("sign-lease", "Sign the lease")], cut.seen);
+    let back = back.reduce(Some(&cut)).unwrap().unwrap();
+    assert_eq!(changed(&back), ["launch", "order-stock", "sign-lease"]);
+    // Undoing a turn puts back what was marked before it.
+    let undone = restored(Some(&next)).reduce(Some(&cut)).unwrap();
+    assert_eq!(undone, Some(next));
+    // Agreed again, it stands as it now is.
+    let again = agreed(true, "Agreed with nothing open.");
+    let again = again.reduce(Some(&back)).unwrap().unwrap();
+    let kept = again.agreed.clone().unwrap();
+    assert!(kept.stands() && kept.note == "Agreed with nothing open.");
+    // An artifact nobody agreed marks nothing.
+    let open = built(vec![remove("fit-out")], 9).reduce(Some(&plan()));
+    assert_eq!(open.unwrap().unwrap().agreed, None);
+}
+
+#[test]
+fn an_agreement_is_refused_where_there_is_nothing_to_agree_or_to_open() {
+    let plan = plan();
+    let nothing = agreed(true, "").reduce(None).unwrap_err();
+    assert!(nothing.contains("no artifact yet"), "{nothing}");
+    let other = ArtifactEvent::Agreed {
+        expert: "minute-taker".into(),
+        agreed: true,
+        note: String::new(),
+    };
+    let error = other.reduce(Some(&plan)).unwrap_err();
+    assert!(error.contains("kept by planner"), "{error}");
+    let empty = agreed(true, "").reduce(Some(&fresh())).unwrap_err();
+    assert!(empty.contains("nothing in it yet to agree"), "{empty}");
+    // Only what is agreed is opened again, and nothing is said in opening it.
+    let stands = agreed(true, "").reduce(Some(&plan)).unwrap().unwrap();
+    let opened = "Only what is agreed is opened again";
+    let error = agreed(false, "").reduce(Some(&plan)).unwrap_err();
+    assert!(error.contains(opened), "{error}");
+    let error = agreed(false, "Why").reduce(Some(&stands)).unwrap_err();
+    assert!(error.contains(opened), "{error}");
+    // What it is kept with is one line of no great length.
+    let long = "n".repeat(MAX_SIGNED + 1);
+    for note in ["Two\nlines", " padded ", long.as_str()] {
+        let error = agreed(true, note).reduce(Some(&plan)).unwrap_err();
+        assert!(error.contains("one line"), "{note}: {error}");
+    }
+    assert!(agreed(true, &long[1..]).reduce(Some(&plan)).is_ok());
+    // A snapshot is held to the same.
+    let broken = [
+        Agreement {
+            changed: ["gone".to_owned()].into(),
+            ..Default::default()
+        },
+        Agreement {
+            removed: vec!["Gone".to_owned(); MAX_REMOVED + 1],
+            ..Default::default()
+        },
+        Agreement {
+            removed: vec!["Two\nlines".to_owned()],
+            ..Default::default()
+        },
+    ];
+    for agreement in broken {
+        let mut damaged = stands.clone();
+        damaged.agreed = Some(agreement);
+        assert!(restored(Some(&damaged)).reduce(Some(&plan)).is_err());
+    }
 }

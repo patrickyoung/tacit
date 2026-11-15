@@ -46,6 +46,10 @@ pub const MAX_DIRECTION: usize = 8000;
 /// What one review may find, and the characters of each.
 pub const MAX_REMARKS: usize = 8;
 pub const MAX_REMARK: usize = 300;
+/// How long the line an agreement is kept with may be.
+pub const MAX_SIGNED: usize = 500;
+/// How many things taken out since an agreement are named: the latest.
+pub const MAX_REMOVED: usize = 50;
 pub const MAX_STRAIN: usize = 24;
 
 /// The parts of a node itself that the user can decide. Any other part is an attribute.
@@ -75,6 +79,62 @@ pub struct Artifact {
     /// expert's next turn, which is shown it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remarks: Vec<Remark>,
+    /// That the user agreed it, and what has changed in it since. None while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed: Option<Agreement>,
+}
+/// The user's word that an artifact stands: a fixed point that later turns are read against.
+/// It holds no copy of what was agreed, which is in the journal: so what is changed and then
+/// changed back still counts as changed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Agreement {
+    /// What stood when it was agreed, in a line: how sure those who signed were, and what
+    /// was still open.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// The nodes added or changed since, by id.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub changed: BTreeSet<String>,
+    /// What has been taken out since, by name and oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+impl Agreement {
+    /// Whether anything has changed since.
+    pub fn stands(&self) -> bool {
+        self.changed.is_empty() && self.removed.is_empty()
+    }
+    /// Takes in what one turn did: the artifact `before` it and `after`. A node counts as
+    /// changed when what it says does, or when a link that leads from it is made or unmade.
+    fn mark(&mut self, before: &Artifact, after: &Artifact) {
+        let says = |n: &Node| {
+            (
+                n.kind.clone(),
+                n.label.clone(),
+                n.body.clone(),
+                n.attrs.clone(),
+            )
+        };
+        let was: BTreeMap<&str, &Node> = before.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let is: BTreeSet<&str> = after.nodes.iter().map(|n| n.id.as_str()).collect();
+        for node in &after.nodes {
+            let same = |old: &&Node| says(old) == says(node) && old.parent == node.parent;
+            if !was.get(node.id.as_str()).is_some_and(same) {
+                self.changed.insert(node.id.clone());
+            }
+        }
+        for node in before.nodes.iter().filter(|n| !is.contains(n.id.as_str())) {
+            self.removed.push(node.label.clone());
+        }
+        let made = after.links.iter().filter(|l| !before.links.contains(l));
+        let unmade = before.links.iter().filter(|l| !after.links.contains(l));
+        for link in made.chain(unmade) {
+            self.changed.insert(link.from.clone());
+        }
+        self.changed.retain(|id| is.contains(id.as_str()));
+        let over = self.removed.len().saturating_sub(MAX_REMOVED);
+        self.removed.drain(..over);
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Node {
@@ -546,6 +606,22 @@ impl Artifact {
                 return Err(format!("A remark is about {about}, which is not a node"));
             }
         }
+        if let Some(agreed) = &self.agreed {
+            if !line(&agreed.note, MAX_SIGNED) {
+                return Err("What an agreement is kept with is one line".into());
+            }
+            if let Some(gone) = agreed.changed.iter().find(|n| !ids.contains(n.as_str())) {
+                return Err(format!(
+                    "{gone} changed since the agreement and is not a node"
+                ));
+            }
+            let named = |name: &String| line(name, MAX_LABEL);
+            if agreed.removed.len() > MAX_REMOVED || !agreed.removed.iter().all(named) {
+                return Err(format!(
+                    "An agreement names at most {MAX_REMOVED} things taken out since"
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -665,6 +741,11 @@ pub fn step(a: &mut Artifact, op: &Op) -> Result<(), String> {
                 q.about.retain(|n| !gone.contains(n));
                 whole || !q.about.is_empty()
             });
+            // What is gone is no longer something that changed: the turn's end names it as
+            // taken out.
+            if let Some(agreed) = &mut a.agreed {
+                agreed.changed.retain(|n| !gone.contains(n));
+            }
             Ok(())
         }
         Op::Link(link) => {
@@ -789,6 +870,24 @@ pub enum ArtifactEvent {
         expert: String,
         remarks: Vec<Remark>,
     },
+    /// The user's word that the artifact stands as it is, with a line on how it stood:
+    /// agreeing again starts the count of what changed afresh. Or (`agreed` false) their
+    /// word that it is open again. No model is asked, and nothing else changes.
+    Agreed {
+        expert: String,
+        agreed: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        note: String,
+    },
+}
+/// What a turn made of an artifact, with what it changed marked against the agreement, where
+/// one stands.
+fn since(before: &Artifact, mut after: Artifact) -> Artifact {
+    if let Some(mut agreed) = after.agreed.take() {
+        agreed.mark(before, &after);
+        after.agreed = Some(agreed);
+    }
+    after
 }
 /// The artifact a turn of `expert` starts from: the one it keeps, or a new one. A turn was
 /// shown what the last review found and answers for it, so it starts from none.
@@ -818,7 +917,7 @@ impl ArtifactEvent {
                 if *seen < current.seen {
                     return Err("A build cannot unread what an earlier one took in".into());
                 }
-                let mut next = replay(&current, ops)?;
+                let mut next = since(&current, replay(&current, ops)?);
                 next.seen = *seen;
                 Ok(Some(next))
             }
@@ -835,7 +934,7 @@ impl ArtifactEvent {
                 if direction(instruction)? != instruction {
                     return Err("An instruction is kept as it was given, without padding".into());
                 }
-                let mut next = replay(&current, ops)?;
+                let mut next = since(&current, replay(&current, ops)?);
                 next.directions.push(instruction.clone());
                 let over = next.directions.len().saturating_sub(MAX_DIRECTIONS);
                 next.directions.drain(..over);
@@ -850,6 +949,39 @@ impl ArtifactEvent {
                 }
                 let next = Artifact {
                     remarks: remarks.clone(),
+                    ..current.clone()
+                };
+                next.validate()?;
+                Ok(Some(next))
+            }
+            Self::Agreed {
+                expert,
+                agreed,
+                note,
+            } => {
+                let Some(current) = current else {
+                    return Err("There is no artifact yet to agree".into());
+                };
+                if current.expert != *expert {
+                    return Err(format!("This artifact is kept by {}", current.expert));
+                }
+                let agreed = match agreed {
+                    true if current.nodes.is_empty() => {
+                        return Err("There is nothing in it yet to agree".into());
+                    }
+                    true => Some(Agreement {
+                        note: note.clone(),
+                        ..Default::default()
+                    }),
+                    false if current.agreed.is_none() || !note.is_empty() => {
+                        return Err(
+                            "Only what is agreed is opened again, and without a note".into()
+                        );
+                    }
+                    false => None,
+                };
+                let next = Artifact {
+                    agreed,
                     ..current.clone()
                 };
                 next.validate()?;

@@ -267,6 +267,29 @@ impl State {
             self.reviewed(expert, vec![]);
         }
     }
+    /// Journals the user's word that the artifact stands as agreed, with how it stood, or
+    /// (`agreed` false) that it is open again. No model is asked.
+    pub(super) fn agree(&mut self, expert: &'static Expert, agreed: bool) {
+        if self.read_only || self.replay.is_some() || self.desk.busy().is_some() {
+            return;
+        }
+        let Some(current) = self.artifact(expert).cloned() else {
+            return;
+        };
+        let note = match agreed {
+            true => expert::signed(expert, &current, &self.projection.session),
+            false => String::new(),
+        };
+        let change = ArtifactEvent::Agreed {
+            expert: expert.id.into(),
+            agreed,
+            note,
+        };
+        if change.reduce(Some(&current)).is_ok() {
+            let artifact = expert.artifact.into();
+            let _ = self.dispatch(Event::ArtifactChanged { artifact, change });
+        }
+    }
     /// Journals what a review found as the artifact's review. One that found nothing is
     /// journaled only where it takes the place of one that did; the app remembers the rest.
     fn reviewed(&mut self, expert: &'static Expert, remarks: Vec<Remark>) {
@@ -852,12 +875,14 @@ impl State {
             user: false,
             notes: None,
         };
+        // A later turn starts from what the expert built before.
         let blank = Artifact {
             expert: expert.id.into(),
             ..Default::default()
         };
+        let current = self.artifact(expert).map_or(blank, |made| (**made).clone());
         let part = expert::Part {
-            ops: expert::apply(expert, &blank, &ops, &shown).ops,
+            ops: expert::apply(expert, &current, &ops, &shown).ops,
             seen,
             note: note.into(),
             ..Default::default()
@@ -1025,6 +1050,14 @@ fn lists(family: &Family, kind: &str) -> bool {
             bones,
             causes,
         } => [*head, *bones, *causes].contains(&kind),
+        Family::Matrix {
+            rows,
+            columns,
+            cards,
+            ..
+        } => [rows, columns, cards]
+            .iter()
+            .any(|kinds| kinds.contains(&kind)),
         Family::Document => true,
     }
 }
@@ -1186,12 +1219,16 @@ fn sources(page: &Page, node: &Node) -> El {
     sources
 }
 
-/// What is remarked about a node, each in a word or two and in its ink: that the user decided
-/// something of it, that nobody said it, or that a note of theirs calls for it, that what
-/// backed it is gone, how much is still asked about it, and that a second reader found fault
-/// with it.
+/// What is remarked about a node, each in a word or two and in its ink: that it changed after
+/// the artifact was agreed, that the user decided something of it, that nobody said it, or
+/// that a note of theirs calls for it, that what backed it is gone, how much is still asked
+/// about it, and that a second reader found fault with it.
 fn remarks(page: &Page, node: &Node) -> Vec<(String, Color)> {
     let mut remarks = vec![];
+    let agreed = page.artifact.agreed.as_ref();
+    if agreed.is_some_and(|agreed| agreed.changed.contains(&node.id)) {
+        remarks.push(("changed since".to_owned(), GOLD));
+    }
     let decided = !node.kept.is_empty();
     if decided {
         remarks.push(("decided".to_owned(), GREEN));
@@ -2012,6 +2049,11 @@ fn sheet(s: &State, expert: &'static Expert) -> El {
     if !artifact.questions.is_empty() {
         summary.push(count(artifact.questions.len(), "open question"));
     }
+    match &artifact.agreed {
+        Some(agreed) if agreed.stands() => summary.push("agreed".into()),
+        Some(_) => summary.push("agreed, and changed since".into()),
+        None => {}
+    }
     let spent = s.desk.spent(expert);
     if !spent.is_empty() {
         summary.push(spent.to_owned());
@@ -2103,6 +2145,17 @@ fn sheet(s: &State, expert: &'static Expert) -> El {
         } => {
             let fish = output::fishbone(artifact, head, bones, causes);
             board::fishbone(&page, &fish, sheet)
+        }
+        Family::Matrix {
+            rows,
+            columns,
+            cards,
+            places,
+            arrows,
+            load,
+        } => {
+            let matrix = output::matrix(artifact, [rows, columns, cards], places, arrows);
+            board::matrix(&page, &matrix, load, sheet)
         }
         Family::Document => board::document(&page, sheet),
     };

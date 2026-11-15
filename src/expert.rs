@@ -23,6 +23,7 @@ pub mod cause;
 pub mod critic;
 pub mod day;
 pub mod decision;
+pub mod increment;
 pub mod minutes;
 pub mod planner;
 pub mod process;
@@ -60,6 +61,9 @@ pub struct Expert {
     pub grounding: &'static str,
     /// What the method finds wanting in an artifact.
     pub checks: fn(&Artifact, &Session) -> Vec<Finding>,
+    /// Who signs the artifact off where the method has them say how sure they are: a kind,
+    /// and the attribute each holds that in as a whole number. It is kept with the agreement.
+    pub signs: Option<(&'static str, &'static str)>,
     /// Its outputs: a layout family, and what of the vocabulary fills it.
     pub views: &'static [View],
 }
@@ -93,6 +97,10 @@ pub enum Reads {
     Level,
     /// A number and a unit: `3 days`, `2-3 weeks`.
     Span,
+    /// A whole number: `8`.
+    Count,
+    /// One of the words it names: `owned`.
+    One(&'static [&'static str]),
 }
 /// A kind of link.
 pub struct LinkKind {
@@ -149,6 +157,20 @@ pub enum Family {
         head: &'static str,
         bones: &'static str,
         causes: &'static str,
+    },
+    /// A matrix: a row for each node of the kinds in `rows`, a column for each node of the
+    /// kinds in `columns`, and each node of the kinds in `cards` in the row it sits under and
+    /// the column a link of the kind `places` leads it to. The links of the kind `arrows` are
+    /// drawn between cards. Such a link runs from the card that waits to the one it waits for.
+    /// Where it names a `load`, each cell says what one attribute of its cards comes to,
+    /// against what another attribute of its row allows: both are whole numbers.
+    Matrix {
+        rows: &'static [&'static str],
+        columns: &'static [&'static str],
+        cards: &'static [&'static str],
+        places: &'static str,
+        arrows: &'static str,
+        load: Option<(&'static str, &'static str)>,
     },
     /// The tree as a document: a node is a heading, with its text under it.
     Document,
@@ -220,9 +242,16 @@ fn ids<'a>(nodes: impl Iterator<Item = &'a Node>) -> Vec<String> {
     nodes.map(|node| node.id.clone()).collect()
 }
 
+/// A whole number as an attribute holds it: digits and nothing else.
+pub fn count(value: &str) -> Option<u32> {
+    let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| value.parse().ok()).flatten()
+}
+
 /// Every expert there is.
 pub static ALL: &[&Expert] = &[
     &planner::PLANNER,
+    &increment::INCREMENT,
     &process::DESIGNER,
     &minutes::MINUTES,
     &decision::DECISION,
@@ -271,12 +300,14 @@ fn all<'a>(words: impl Iterator<Item = &'a str>) -> String {
 
 impl Reads {
     /// How such a value is written, for the expert.
-    pub fn form(self) -> &'static str {
+    pub fn form(self) -> String {
         match self {
-            Self::Text => "text",
-            Self::Day => "a day, written year-month-day as 2025-01-31",
-            Self::Level => "low, medium or high",
-            Self::Span => "a number and a unit, as 3 days or 2-3 weeks",
+            Self::Text => "text".into(),
+            Self::Day => "a day, written year-month-day as 2025-01-31".into(),
+            Self::Level => "low, medium or high".into(),
+            Self::Span => "a number and a unit, as 3 days or 2-3 weeks".into(),
+            Self::Count => "a whole number, as 8".into(),
+            Self::One(words) => join(words.iter().map(|word| (*word).to_owned()).collect(), "or"),
         }
     }
     pub fn reads(self, value: &str) -> bool {
@@ -285,6 +316,8 @@ impl Reads {
             Self::Day => day::of(value).is_some(),
             Self::Level => matches!(value, "low" | "medium" | "high"),
             Self::Span => day::span(value),
+            Self::Count => count(value).is_some(),
+            Self::One(words) => words.contains(&value),
         }
     }
 }
@@ -326,13 +359,15 @@ impl Expert {
     pub fn who(&self) -> String {
         format!("The {}", self.id.replace('-', " "))
     }
-    /// What it builds, as a sentence names it: "plan", "lean canvas", and "SWOT", which is
-    /// spelled in capitals wherever it stands.
+    /// What it builds, as a sentence names it: "plan", "lean canvas", and "SWOT" and "PI plan",
+    /// where a word spelled in capitals stays so wherever it stands.
     pub fn noun(&self) -> String {
-        match self.name.chars().any(char::is_lowercase) {
-            true => self.name.to_lowercase(),
-            false => self.name.to_owned(),
-        }
+        let word = |word: &str| match word.chars().any(char::is_lowercase) {
+            true => word.to_lowercase(),
+            false => word.to_owned(),
+        };
+        let words: Vec<String> = self.name.split(' ').map(word).collect();
+        words.join(" ")
     }
     pub fn kind(&self, name: &str) -> Option<&Kind> {
         self.kinds.iter().find(|kind| kind.name == name)
@@ -523,11 +558,97 @@ impl Expert {
                         ));
                     }
                 }
+                Family::Matrix {
+                    rows,
+                    columns,
+                    cards,
+                    places,
+                    arrows,
+                    load,
+                } => {
+                    let kinds = rows.iter().chain(*columns).chain(*cards);
+                    kinds.copied().try_for_each(kind)?;
+                    // What a cell adds up, and what it is held against, are counted.
+                    let counted = |kinds: &[&str], name: &str| {
+                        let held = |kind: &&Kind| kinds.contains(&kind.name);
+                        let mut attrs = self.kinds.iter().filter(held).flat_map(|kind| kind.attrs);
+                        attrs.any(|attr| attr.name == name && attr.reads == Reads::Count)
+                    };
+                    if let Some((sums, limit)) = load {
+                        if !counted(cards, sums) {
+                            return Err(format!("No card holds {sums} as a whole number"));
+                        }
+                        if !counted(rows, limit) {
+                            return Err(format!("No row holds {limit} as a whole number"));
+                        }
+                    }
+                    link(places)?;
+                    link(arrows)?;
+                    let among =
+                        |ends: &[&str], kinds: &[&str]| ends.iter().any(|end| kinds.contains(end));
+                    // A card is put in a column by a link, and an arrow joins two cards.
+                    let joins = |name: &str, to: &[&str]| {
+                        let mut named = self.links.iter().filter(|link| link.name == name);
+                        named.any(|link| among(link.from, cards) && among(link.to, to))
+                    };
+                    if !joins(places, columns) {
+                        return Err(format!("The link {places} leads no card to a column"));
+                    }
+                    if !joins(arrows, cards) {
+                        return Err(format!("The link {arrows} joins no two cards"));
+                    }
+                }
                 Family::Document => {}
+            }
+        }
+        if let Some((signer, sure)) = self.signs {
+            let counted = |attr: &&Attr| attr.name == sure && matches!(attr.reads, Reads::Count);
+            if !self.known(signer)?.attrs.iter().any(|attr| counted(&attr)) {
+                return Err(format!("No {signer} holds {sure} as a whole number"));
+            }
+        }
+        // A word an attribute may hold is spelled as the journal spells words.
+        for attr in self.kinds.iter().flat_map(|kind| kind.attrs) {
+            if let Reads::One(words) = attr.reads {
+                if words.is_empty() {
+                    return Err(format!("The attribute {} may hold nothing", attr.name));
+                }
+                words.iter().copied().try_for_each(word)?;
             }
         }
         Ok(())
     }
+}
+
+/// The line an agreement is kept with: how sure those who sign were, where the method has
+/// them say so, and what was still open when the user agreed. Nothing, where all was settled
+/// and nobody signs.
+pub fn signed(expert: &Expert, artifact: &Artifact, session: &Session) -> String {
+    let mut says = vec![];
+    if let Some((signer, sure)) = expert.signs {
+        let vote = |node: &Node| Some(format!("{} {}", node.label, node.attrs.get(sure)?));
+        let votes: Vec<String> = of(artifact, signer).filter_map(vote).collect();
+        if !votes.is_empty() {
+            let mut sure = sure.to_owned();
+            sure[..1].make_ascii_uppercase();
+            says.push(format!("{sure}: {}.", votes.join(", ")));
+        }
+    }
+    let count = |many: usize, one: &str, more: &str| match many {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        many => Some(format!("{many} {more}")),
+    };
+    let wants = findings(expert, artifact, session).len() + artifact.remarks.len();
+    let open = [
+        count(artifact.questions.len(), "open question", "open questions"),
+        count(wants, "thing to mend", "things to mend"),
+    ];
+    let open: Vec<String> = open.into_iter().flatten().collect();
+    if !open.is_empty() {
+        says.push(format!("Agreed with {}.", open.join(" and ")));
+    }
+    says.join(" ").chars().take(artifact::MAX_SIGNED).collect()
 }
 
 /// Whether links of one kind lead from one node to another, however many steps away.

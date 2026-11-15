@@ -133,5 +133,6 @@ pub static SWOT: Expert = Expert {
     builder: BUILDER,
     grounding: GROUNDING,
     checks,
+    signs: None,
     views: VIEWS,
 };

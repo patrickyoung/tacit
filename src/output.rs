@@ -9,9 +9,9 @@
 //!
 //! The app draws what these return (`ui::artifact`). The exports follow the families:
 //! Markdown prints what reads as a page (the tree, a board, lanes, a document), CSV prints a
-//! table.
+//! table, and what is placed by rows (a timeline, a graph, a matrix).
 use crate::artifact::{Artifact, Link, Node};
-use crate::expert::{Cell, Expert, Family, View, day};
+use crate::expert::{Cell, Expert, Family, View, count, day};
 use crate::knowledge::Library;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -669,6 +669,177 @@ pub fn lanes<'a>(artifact: &'a Artifact, heads: &[&str], cards: &[&str]) -> Lane
     }
 }
 
+/// A matrix: a row for each node of some kinds, a column for each node of others, and cards
+/// where a row and a column meet, with the links of one kind between the cards as threads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Matrix<'a> {
+    /// The kinds its rows, its columns and its cards are of.
+    pub kinds: [&'a [&'a str]; 3],
+    /// The kind of link that puts a card in a column, and the kind drawn as a thread.
+    pub places: &'a str,
+    pub link: &'a str,
+    pub columns: Vec<&'a Node>,
+    /// The cards under no row first, where there are any, then a row to a node.
+    pub rows: Vec<Band<'a>>,
+    /// The cards no link puts in a column, in reading order.
+    pub loose: Vec<&'a Node>,
+    /// The links it draws: both ends are in a column.
+    pub threads: Vec<Thread<'a>>,
+    /// The links of a card that it cannot draw, because an end is in no column.
+    pub slack: Vec<&'a Link>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Band<'a> {
+    /// The node the row is of. The row of the cards that sit under none has no head.
+    pub head: Option<&'a Node>,
+    /// Its cards in each column, in reading order.
+    pub cells: Vec<Vec<&'a Node>>,
+}
+impl Band<'_> {
+    /// What the cards of one cell come to in an attribute that is a whole number, where any
+    /// of them holds one.
+    pub fn load(&self, at: usize, attr: &str) -> Option<u32> {
+        let held = self.cells.get(at)?.iter();
+        let mut held = held
+            .filter_map(|card| count(card.attrs.get(attr)?))
+            .peekable();
+        held.peek()?;
+        Some(held.sum())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thread<'a> {
+    /// The card that is waited for and the card that waits.
+    pub from: &'a Node,
+    pub to: &'a Node,
+    /// The card that waits lies in a column before the one it waits for.
+    pub early: bool,
+}
+/// A card lies in the row of the nearest node above it that is a row, and in the column a link
+/// leads it to: the last such column, where several do. A thread points the way the columns
+/// run, from what is waited for to what waits.
+pub fn matrix<'a>(
+    artifact: &'a Artifact,
+    kinds: [&'a [&'a str]; 3],
+    places: &'a str,
+    link: &'a str,
+) -> Matrix<'a> {
+    let [rows, columns, cards] = kinds;
+    let columns = listed(artifact, columns);
+    let cards = listed(artifact, cards);
+    let column = |card: &Node| {
+        let led = artifact.links.iter();
+        let led = led.filter(|each| each.kind == places && each.from == card.id);
+        let at = led.filter_map(|each| columns.iter().position(|column| column.id == each.to));
+        at.max()
+    };
+    let row = |card: &Node| {
+        let head = |node: &Node| rows.contains(&node.kind.as_str());
+        above(artifact, card, head).map(|(_, row)| row.id.as_str())
+    };
+    let band = |head: Option<&'a Node>| {
+        let own = |card: &&&Node| row(card) == head.map(|head| head.id.as_str());
+        let cell = |at: usize| {
+            let held = cards.iter().filter(own);
+            held.filter(|card| column(card) == Some(at))
+                .copied()
+                .collect()
+        };
+        Band {
+            head,
+            cells: (0..columns.len()).map(cell).collect(),
+        }
+    };
+    let headless = band(None);
+    let free = headless.cells.iter().any(|cell| !cell.is_empty());
+    let headed = listed(artifact, rows)
+        .into_iter()
+        .map(|head| band(Some(head)));
+    let (mut threads, mut slack) = (vec![], vec![]);
+    for each in artifact.links.iter().filter(|each| each.kind == link) {
+        let card = |id: &String| cards.iter().copied().find(|card| card.id == *id);
+        let (waits, waited) = (card(&each.from), card(&each.to));
+        // A link between two nodes that are no cards here is not this view's to show.
+        let (Some(to), Some(from)) = (waits, waited) else {
+            if waits.is_some() || waited.is_some() {
+                slack.push(each);
+            }
+            continue;
+        };
+        match (column(to), column(from)) {
+            (Some(lands), Some(ready)) => threads.push(Thread {
+                from,
+                to,
+                early: lands < ready,
+            }),
+            _ => slack.push(each),
+        }
+    }
+    Matrix {
+        kinds,
+        places,
+        link,
+        rows: free.then_some(headless).into_iter().chain(headed).collect(),
+        loose: cards
+            .iter()
+            .filter(|card| column(card).is_none())
+            .copied()
+            .collect(),
+        columns,
+        threads,
+        slack,
+    }
+}
+impl Matrix<'_> {
+    /// What heads each column where the matrix is printed.
+    pub fn heads(&self) -> Vec<String> {
+        let [rows, columns, cards] = self.kinds;
+        let one = |kinds: &[&str], many: &str| match kinds {
+            [only] => titled(only),
+            _ => many.to_owned(),
+        };
+        let mut heads = match cards {
+            [only] => vec![titled(only)],
+            _ => vec!["Kind".into(), "Item".into()],
+        };
+        heads.extend([one(rows, "Row"), one(columns, "Column"), titled(self.link)]);
+        heads
+    }
+    /// Its cards as they are printed, a row at a time and placed or not: the row and the
+    /// column each lies in, and what it is linked to.
+    pub fn lines(&self, artifact: &Artifact) -> Vec<Vec<String>> {
+        let line = |head: Option<&Node>, column: Option<&Node>, card: &Node| {
+            let name = |node: Option<&Node>| node.map_or(String::new(), |node| node.label.clone());
+            let links = artifact.links.iter();
+            let linked = links.filter(|link| link.kind == self.link && link.from == card.id);
+            let linked: Vec<&str> = linked
+                .map(|link| artifact.node(&link.to).map_or(&link.to, |to| &to.label))
+                .map(String::as_str)
+                .collect();
+            let mut line = match self.kinds[2] {
+                [_] => vec![card.label.clone()],
+                _ => vec![titled(&card.kind), card.label.clone()],
+            };
+            line.extend([name(head), name(column), linked.join("; ")]);
+            line
+        };
+        let mut lines = vec![];
+        for band in &self.rows {
+            for (column, cell) in self.columns.iter().zip(&band.cells) {
+                let placed = cell.iter().map(|card| line(band.head, Some(column), card));
+                lines.extend(placed);
+            }
+        }
+        let rows = self.kinds[0];
+        let head = |node: &Node| rows.contains(&node.kind.as_str());
+        for card in &self.loose {
+            let row = above(artifact, card, head).map(|(_, row)| row);
+            lines.push(line(row, None, card));
+        }
+        lines
+    }
+}
+
 /// A fishbone: the effect at the head, a bone for each family of causes, the causes along
 /// their bone.
 #[derive(Clone, Debug, PartialEq)]
@@ -1008,7 +1179,10 @@ impl Format {
             | Family::Lanes { .. }
             | Family::Fishbone { .. }
             | Family::Document => Self::Markdown,
-            Family::Table { .. } | Family::Timeline { .. } | Family::Graph { .. } => Self::Csv,
+            Family::Table { .. }
+            | Family::Timeline { .. }
+            | Family::Graph { .. }
+            | Family::Matrix { .. } => Self::Csv,
         }
     }
     pub fn name(self) -> &'static str {
@@ -1049,6 +1223,17 @@ pub fn print(expert: &Expert, artifact: &Artifact, view: &View, notes: Option<&L
         Family::Graph { boxes, arrows } => {
             let graph = graph(artifact, boxes, arrows);
             csv(&graph.heads(), &graph.lines(artifact))
+        }
+        Family::Matrix {
+            rows,
+            columns,
+            cards,
+            places,
+            arrows,
+            ..
+        } => {
+            let matrix = matrix(artifact, [rows, columns, cards], places, arrows);
+            csv(&matrix.heads(), &matrix.lines(artifact))
         }
     }
 }

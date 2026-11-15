@@ -247,6 +247,16 @@ fn span(value: &str) -> String {
     if day::span(&plain) { plain } else { value }
 }
 
+/// A whole number as it is held: `8 points` is `8`. What opens with no number stays as it was
+/// written, for its refusal to name.
+fn count(value: &str) -> String {
+    let first = value.split_whitespace().next().unwrap_or_default();
+    match crate::expert::count(first) {
+        Some(count) => count.to_string(),
+        None => value.to_owned(),
+    }
+}
+
 /// What an answer sets on a node: the values its kind holds, by name, and those it will not.
 type Set = (BTreeMap<String, String>, Vec<(String, String)>);
 /// What an answer sets on a node of some kind, tidied: one line each, and in lower case where
@@ -262,7 +272,10 @@ fn set(expert: &Expert, kind: &str, pairs: &[Pair]) -> Set {
             .and_then(|kind| kind.attr(&name))
             .map(|attr| attr.reads);
         let value = match reads {
-            Some(Reads::Level) => clip(&pair.value, artifact::MAX_VALUE).to_lowercase(),
+            Some(Reads::Level | Reads::One(_)) => {
+                clip(&pair.value, artifact::MAX_VALUE).to_lowercase()
+            }
+            Some(Reads::Count) => count(&clip(&pair.value, artifact::MAX_VALUE)),
             Some(Reads::Span) => span(&clip(&pair.value, artifact::MAX_VALUE)),
             _ => clip(&pair.value, artifact::MAX_VALUE),
         };

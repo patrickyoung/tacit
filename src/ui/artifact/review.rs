@@ -1,6 +1,7 @@
 //! What an expert makes of its own work, said where the work is read: what nobody said, as
 //! questions the user can answer; what its method finds wanting, which it can be asked to
-//! mend; and what the user told it to keep to. It stands over every view of the artifact.
+//! mend; and what the user told it to keep to. It is also where the user agrees the artifact,
+//! and reads what has changed since. It stands over every view of the artifact.
 use super::*;
 use tacit::expert::{Finding, critic};
 
@@ -112,13 +113,22 @@ pub(super) fn review(s: &State, expert: &'static Expert, artifact: &Artifact) ->
         counts.push(format!("{} to mend", count(wants, "thing")));
     }
     let clear = counts.is_empty();
-    let summary = match (clear, s.desk.checked(expert, artifact)) {
+    let mut summary = match (clear, s.desk.checked(expert, artifact)) {
         (true, true) => "nothing open, its checks pass and a second reader found no fault".into(),
         (true, false) => "nothing open, and its checks pass".to_owned(),
         (false, _) => counts.join(" · "),
     };
+    let agreed = artifact.agreed.as_ref();
+    // Agreed, it says so first, and how much has changed since.
+    let since = agreed.map(|agreed| agreed.changed.len() + agreed.removed.len());
+    match since {
+        Some(0) => summary = format!("agreed · {summary}"),
+        Some(since) => summary = format!("agreed · {} since · {summary}", count(since, "change")),
+        None => {}
+    }
+    let settled = clear && since.is_none_or(|since| since == 0);
     let folded = !s.reviewing(expert);
-    let listed = !clear || !artifact.directions.is_empty();
+    let listed = !clear || !artifact.directions.is_empty() || agreed.is_some();
     let open = listed && !folded;
     let summary = kit::caption(summary, 12.0, 500.0, MUTED).key("review-summary");
     let who_says = kit::eyebrow(format!("{}’S REVIEW", who.to_uppercase()), INK);
@@ -128,7 +138,7 @@ pub(super) fn review(s: &State, expert: &'static Expert, artifact: &Artifact) ->
         .pl(12.0)
         .pr(4.0)
         .min_h(32.0)
-        .child(kit::dot(if clear { GREEN } else { GOLD }));
+        .child(kit::dot(if settled { GREEN } else { GOLD }));
     // Put away, the review is one line: who, and how much there is. Open, the count has a
     // line of its own, so a narrow card never cuts it short.
     head = match open {
@@ -147,13 +157,38 @@ pub(super) fn review(s: &State, expert: &'static Expert, artifact: &Artifact) ->
         );
         kit::tool(None, "Check it", "check", move |s| s.check(expert)).help(help)
     });
+    // The user's word that it stands needs no model: it is theirs to give whenever there is
+    // something to agree, and to give again once that has changed.
+    let writable = !s.read_only && s.replay.is_none() && s.desk.busy().is_none();
+    let wanted = !artifact.nodes.is_empty() && since.is_none_or(|since| since > 0);
+    let agree = (writable && wanted).then(|| {
+        let title = match (agreed.is_some(), clear) {
+            (true, _) => "Agree again",
+            (false, true) => "Agree",
+            (false, false) => "Agree as it stands",
+        };
+        let help = format!(
+            "Records that the {} is agreed as it stands. What changes later is marked as changed since. No model is asked.",
+            expert.noun()
+        );
+        kit::tool(None, title, "agree", move |s| s.agree(expert, true))
+            .fill(kit::tint(GREEN, 0.14))
+            .help(help)
+    });
+    let reopen = (writable && agreed.is_some()).then(|| {
+        let help = format!(
+            "Records that the {} is open again. Nothing in it changes.",
+            expert.noun()
+        );
+        kit::tool(None, "Reopen", "reopen", move |s| s.agree(expert, false)).help(help)
+    });
     if listed {
         let title = if folded { "Show" } else { "Hide" };
         head = head.child(kit::tool(None, title, "review-fold", move |s| {
             s.fold_review(folded)
         }));
-    } else if let Some(check) = check.clone() {
-        head = head.child(check);
+    } else {
+        head = head.children(check.clone()).children(agree.clone());
     }
     let mut panel = kit::card(col().key("review"))
         .max_w(MEASURE)
@@ -189,6 +224,29 @@ pub(super) fn review(s: &State, expert: &'static Expert, artifact: &Artifact) ->
     }
     if free && (wants > 0 || !artifact.nodes.is_empty()) {
         panel = panel.child(tools);
+    }
+    if agree.is_some() || reopen.is_some() {
+        let signing = row().px(6.0).pb(2.0).gap(4.0);
+        panel = panel.child(signing.children(agree).children(reopen));
+    }
+    if let Some(agreed) = agreed {
+        panel = panel.child(heading("AGREED"));
+        let says = match agreed.note.is_empty() {
+            true => "Agreed with nothing open.",
+            false => agreed.note.as_str(),
+        };
+        panel = panel.child(line("agreed".into(), "✓", GREEN, says, ""));
+        if !agreed.changed.is_empty() {
+            let changed: Vec<String> = agreed.changed.iter().cloned().collect();
+            let about = names(artifact, &changed);
+            let says = "Changed since it was agreed";
+            panel = panel.child(line("changed-since".into(), "±", GOLD, says, &about));
+        }
+        if !agreed.removed.is_empty() {
+            let about = agreed.removed.join(" · ");
+            let says = "Taken out since it was agreed";
+            panel = panel.child(line("removed-since".into(), "−", GOLD, says, &about));
+        }
     }
     for asked in &artifact.questions {
         let answer = (s.can_answer() && free).then(|| {

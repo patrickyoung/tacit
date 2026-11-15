@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use tacit::artifact::{self, Artifact, Link, Node, Op, Question};
 use tacit::expert::cause::CAUSE;
 use tacit::expert::decision::DECISION;
+use tacit::expert::increment::INCREMENT;
 use tacit::expert::planner::PLANNER;
 use tacit::expert::process::DESIGNER;
 use tacit::expert::swot::SWOT;
@@ -1739,9 +1740,10 @@ fn every_view_of_every_expert_is_saved_in_a_form_that_suits_it() {
         for view in each.views {
             let form = Format::of(&view.family);
             let reads = match view.family {
-                Family::Table { .. } | Family::Timeline { .. } | Family::Graph { .. } => {
-                    Format::Csv
-                }
+                Family::Table { .. }
+                | Family::Timeline { .. }
+                | Family::Graph { .. }
+                | Family::Matrix { .. } => Format::Csv,
                 _ => Format::Markdown,
             };
             assert_eq!(form, reads, "{} of the {}", view.name, each.artifact);
@@ -1758,4 +1760,160 @@ fn every_view_of_every_expert_is_saved_in_a_form_that_suits_it() {
         }
     }
     assert!(forms.contains(&Format::Csv) && forms.contains(&Format::Markdown));
+}
+
+fn lands(from: &str, to: &str) -> Op {
+    link(from, to, "lands_in", "")
+}
+/// A small increment: two teams over three iterations, a milestone of the whole train, a
+/// feature in no iteration, and one that lands before what it waits for.
+fn increment() -> Artifact {
+    let sized = |points: &str, feature: Node| with(&[("size", points)], feature);
+    let team = |id: &str, name: &str| node(id, "team", name, None, &[1]);
+    kept(
+        &INCREMENT,
+        &[
+            with(&[("capacity", "20")], team("pay", "Payments")),
+            Op::Add(team("web", "Web")),
+            add("it-1", "iteration", "Iteration 1", None, &[1]),
+            add("it-2", "iteration", "Iteration 2", None, &[1]),
+            add("it-3", "iteration", "Iteration 3", None, &[1]),
+            add(
+                "safe",
+                "objective",
+                "Cards are tokenised",
+                Some("pay"),
+                &[1],
+            ),
+            sized(
+                "8",
+                node("vault", "feature", "Token vault", Some("safe"), &[1]),
+            ),
+            sized("5", node("api", "feature", "Token API", Some("safe"), &[1])),
+            add("refunds", "feature", "Refunds", Some("pay"), &[1]),
+            sized(
+                "13",
+                node("checkout", "feature", "New checkout", Some("web"), &[1]),
+            ),
+            add("wallet", "feature", "Wallet, button", Some("web"), &[1]),
+            add("beta", "milestone", "Beta opens", None, &[1]),
+            lands("vault", "it-1"),
+            lands("api", "it-1"),
+            lands("refunds", "it-2"),
+            lands("checkout", "it-1"),
+            lands("beta", "it-3"),
+            depends("checkout", "refunds"),
+            depends("wallet", "refunds"),
+            depends("beta", "checkout"),
+        ],
+    )
+}
+fn board(increment: &Artifact) -> output::Matrix<'_> {
+    let kinds: [&[&str]; 3] = [&["team"], &["iteration"], &["feature", "milestone"]];
+    output::matrix(increment, kinds, "lands_in", "depends_on")
+}
+/// Each row of a matrix: whose it is, and the cards in each of its cells.
+fn bands(matrix: &output::Matrix) -> Vec<(String, Vec<Vec<String>>)> {
+    let band = |band: &output::Band| {
+        let head = band.head.map_or("", |head| head.id.as_str());
+        let cells = band.cells.iter().map(|cell| ids(cell).join(" "));
+        (head.to_owned(), vec![cells.collect::<Vec<_>>()])
+    };
+    matrix.rows.iter().map(band).collect()
+}
+
+#[test]
+fn a_matrix_puts_each_card_where_its_row_and_its_column_meet() {
+    let increment = increment();
+    let matrix = board(&increment);
+    assert_eq!(ids(&matrix.columns), ["it-1", "it-2", "it-3"]);
+    // A card is in the row of the nearest team above it, however deep it sits. What sits
+    // under no team has a row of its own, and that row comes first.
+    let cells = |cells: [&str; 3]| vec![cells.map(str::to_owned).to_vec()];
+    assert_eq!(
+        bands(&matrix),
+        [
+            (String::new(), cells(["", "", "beta"])),
+            ("pay".to_owned(), cells(["vault api", "refunds", ""])),
+            ("web".to_owned(), cells(["checkout", "", ""])),
+        ]
+    );
+    // What no link puts in a column is listed apart, and so are its links.
+    assert_eq!(ids(&matrix.loose), ["wallet"]);
+    let slack: Vec<&str> = matrix.slack.iter().map(|link| link.from.as_str()).collect();
+    assert_eq!(slack, ["wallet"]);
+    // A thread runs from what is waited for to what waits, and says when that is too early.
+    let thread = |thread: &output::Thread| {
+        let (from, to) = (thread.from.id.as_str(), thread.to.id.as_str());
+        format!("{from} > {to}{}", if thread.early { " early" } else { "" })
+    };
+    let threads: Vec<String> = matrix.threads.iter().map(thread).collect();
+    assert_eq!(threads, ["refunds > checkout early", "checkout > beta"]);
+
+    // Linked to two columns, a card lies in the later one.
+    let mut moved = increment.clone();
+    artifact::step(&mut moved, &lands("checkout", "it-3")).unwrap();
+    let matrix = board(&moved);
+    assert_eq!(bands(&matrix)[2].1, cells(["", "", "checkout"]));
+    assert!(matrix.threads.iter().all(|thread| !thread.early));
+    // With every card under a row, there is no row for the rest.
+    let mut headed = increment.clone();
+    artifact::step(&mut headed, &Op::Remove { id: "beta".into() }).unwrap();
+    assert!(board(&headed).rows.iter().all(|band| band.head.is_some()));
+    // Nothing made yet is a matrix of nothing.
+    let blank = kept(&INCREMENT, &[]);
+    let matrix = board(&blank);
+    assert!(matrix.columns.is_empty() && matrix.rows.is_empty() && matrix.loose.is_empty());
+}
+
+#[test]
+fn a_cell_comes_to_the_sum_of_what_its_cards_hold() {
+    let increment = increment();
+    let matrix = board(&increment);
+    let (pay, web) = (&matrix.rows[1], &matrix.rows[2]);
+    assert_eq!(pay.load(0, "size"), Some(13));
+    assert_eq!(web.load(0, "size"), Some(13));
+    // A card that holds no number adds nothing, and a cell of such cards comes to nothing.
+    assert_eq!(pay.load(1, "size"), None);
+    assert_eq!(pay.load(2, "size"), None);
+    assert_eq!(pay.load(9, "size"), None);
+    assert_eq!(pay.load(0, "owner"), None);
+    // Only a whole number counts.
+    let mut odd = increment.clone();
+    let half = Op::Edit {
+        id: "api".into(),
+        kind: None,
+        label: None,
+        body: None,
+        attrs: [("size".to_owned(), "about 5".to_owned())].into(),
+        cites: None,
+        follows: None,
+    };
+    artifact::step(&mut odd, &half).unwrap();
+    assert_eq!(board(&odd).rows[1].load(0, "size"), Some(8));
+}
+
+#[test]
+fn a_matrix_prints_every_card_with_its_row_its_column_and_what_it_waits_for() {
+    let increment = increment();
+    let printed = output::print(
+        &INCREMENT,
+        &increment,
+        shown(&INCREMENT, "Program board"),
+        None,
+    );
+    let reads = "\
+Kind,Item,Team,Iteration,Depends on
+Milestone,Beta opens,,Iteration 3,New checkout
+Feature,Token vault,Payments,Iteration 1,
+Feature,Token API,Payments,Iteration 1,
+Feature,Refunds,Payments,Iteration 2,
+Feature,New checkout,Web,Iteration 1,Refunds
+Feature,\"Wallet, button\",Web,,Refunds
+";
+    assert_eq!(printed, reads.replace('\n', "\r\n"));
+    assert_eq!(
+        Format::of(&shown(&INCREMENT, "Program board").family),
+        Format::Csv
+    );
 }

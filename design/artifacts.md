@@ -1,10 +1,11 @@
 # Artifacts: one conversation, many outputs
 
-Status: design settled 2026-11-13. All thirteen steps of the build order are built: ten
-experts, eight layout families, the page of what could be made, the expert's review, a
-second reader of what an expert builds, and experts that read each other's work. Where the
-build chose differently from the first design, this text says what was built. No step
-changes the mind map, its agent, or an existing journal.
+Status: design settled 2026-11-13. All sixteen steps of the build order are built: eleven
+experts, nine layout families, the page of what could be made, the expert's review, a
+second reader of what an expert builds, experts that read each other's work, and the
+user's agreement of an artifact, kept in the journal. Where the build chose differently
+from the first design, this text says what was built. No step changes the mind map, its
+agent, or an existing journal.
 
 ## The idea
 
@@ -100,9 +101,14 @@ pub enum ArtifactEvent {           // serde tag = "kind", as SessionEvent
     Guided   { expert: String, method: u32, instruction: String, ops: Vec<Op>, note: String },
     /// What a second reader found, in place of what one found before. Empty: put away.
     Reviewed { expert: String, remarks: Vec<Remark> },
+    /// The user's word that the artifact stands as it is, or (`agreed` false) is open again.
+    Agreed   { expert: String, agreed: bool, note: String },
 }
 
 pub struct Remark { strain: String, about: Vec<String>, text: String, cites: Vec<u64> }
+
+// Artifact.agreed: what was agreed, and what `Built` and `Guided` turns touched since.
+pub struct Agreement { note: String, changed: BTreeSet<String>, removed: Vec<String> }
 
 // src/timeline.rs
 Event::ArtifactChanged { artifact: String, change: ArtifactEvent } // artifact: its id, "plan"
@@ -146,7 +152,7 @@ New knowledge over the same loop is a new expert. A different loop or different 
 new agent: the researcher, the artist and the librarian stay agents.
 
 A definition has six parts, and names the outputs its structure can be drawn as. These are
-the first two of the ten built:
+the first two of the eleven built:
 
 | Part | Planner | Process designer |
 |---|---|---|
@@ -174,9 +180,33 @@ The other eight are definitions of the same shape, each in a file of its own und
 
 None of them needed a change to the loop, the journal or the answer shape. Four needed a
 layout no expert had asked for yet, and each of those is a family written once (see
-Families). One eval serves all ten: `examples/expert_eval.rs` builds any expert named from
+Families). One eval serves these ten: `examples/expert_eval.rs` builds any expert named from
 one made-up meeting that wanders across every expert's subject, and scores it by what its
 items cite.
+
+The eleventh is the increment planner (`src/expert/increment.rs`), for a PI planning event.
+Its artifact, `increment`, holds teams (capacity, confidence), iterations (start, end),
+objectives (value, commitment), features (size), milestones and risks (ROAM, owner); a
+feature `lands_in` an iteration and `depends_on` another. It is read as a program board
+(matrix), objectives, risks and teams (tables) and a breakdown (outline). It would not hand
+over a team loaded past its capacity in an iteration, a feature that lands before what it
+waits for, something another team waits for that lands in no iteration, a feature with no
+iteration or no size, a risk nobody dealt with or owned by nobody named, an objective no
+feature serves, a team without a vote once another has voted, or a vote under three. It
+needed the Matrix family, two more readings of an attribute, and nothing of the loop. The
+shared meetings are no planning event, so it has an eval of its own
+(`examples/increment_eval.rs`).
+
+A check keeps quiet about a node once a question asks about it: the question is then what
+the room settles. A low vote is held to more, because a team is asked about for many
+reasons: it stands until a question is about the doubting teams and nothing else. The
+eval showed why. A question about every team's capacity had hidden one team's vote of two.
+
+Its review is the event's agenda: open questions and findings are what the room still has
+to settle, and with both empty and nothing from the second reader the plan is ready to
+agree. The agreement's line carries each team's vote (`Expert.signs` names the kind that
+votes and the attribute it votes with), so the agreed plan is a fixed point in the journal
+and later changes show as changed since.
 
 Every artifact is also checked for a node whose cited thoughts are gone
 (`expert::findings`), whichever expert keeps it.
@@ -202,12 +232,13 @@ pub struct Expert {
 
 A kind, an attribute and a kind of link each carry a sentence that says what it is (`says`),
 and the prompt's vocabulary is written from those. An attribute also says how its value
-reads (`Reads`: text, a calendar day, a level, a span of time). A live turn holds values to
+reads (`Reads`: text, a calendar day, a level, a span of time, a count, one of a few
+words). A live turn holds values to
 that, so a view can place most of them. `Expert::check` holds a definition to its own rules,
 and a test runs it over every expert.
 
 The loop takes an `&Expert`. The Planner is its first value, the process designer its
-second, and eight more follow (`expert::ALL`). All experts answer in one shape (what to add, change, move, remove,
+second, and nine more follow (`expert::ALL`). All experts answer in one shape (what to add, change, move, remove,
 link, ask, settle), with the vocabulary as the allowed values, and one reader turns that
 answer into `Op`s. If an eval shows a generic answer shape costs quality, an expert may
 bring its own. Neither eval has shown it.
@@ -368,6 +399,7 @@ every answer the same two fields, `OPEN` and `follows`.
 | Edits, not regeneration | `seen` and `Op`s. What was built stays unless an edit changes it. |
 | Direction | "Direct the plan": say what to change. What you set is kept, and the expert's own turns leave it as it is. |
 | Export | Markdown and CSV, through the save dialog the video export uses. |
+| Agreement | "Agree" journals the user's word that the artifact stands, with a line the expert's definition words (the open questions and things to mend it was agreed with, and each vote where its method has one). What a later turn adds or changes is marked as changed since, and what it removes is named, until it is agreed again or opened. No copy is kept. |
 
 ## In the app
 
@@ -458,13 +490,14 @@ View code is written once per layout family, not per expert.
 | Lanes | A column for each node of some kinds, with what sits under it as cards | Options with pros and cons, a kanban, a comparison | Built |
 | Fishbone | One node at the head, a bone for each family, causes along the bones | Ishikawa diagram | Built |
 | Document | A node as a heading with its text under it | Brief, memo, report, specification | Built |
+| Matrix | A row for each node of some kinds, a column for each node of others, and cards where a card's row and its column meet, with links as arrows | Program board, roadmap by team, any plan of who does what when | Built |
 
 A fishbone is the tree drawn another way: new code, but no new structure. So were the
-board, the lanes and the document. `workspace::canvas` already gives any sheet pan, zoom
-and fit.
+board, the lanes, the document and the matrix. `workspace::canvas` already gives any sheet
+pan, zoom and fit.
 
 A family is two pieces of code. `src/output.rs` lays it out as plain values (`table`,
-`timeline`, `ticks`, `graph`, `board`, `lanes`, `fishbone`) and prints the exports
+`timeline`, `ticks`, `graph`, `board`, `lanes`, `fishbone`, `matrix`) and prints the exports
 (`markdown`, `pinned`, `laned`, `document`, `csv`). It is pure, and its tests need no
 window. `src/ui/artifact.rs` and `src/ui/artifact/board.rs` draw what those return.
 
@@ -555,6 +588,15 @@ a node to what follows it.
 - **Document.** A node is a heading as deep as it sits, with its text as paragraphs under
   it, on a page of reading width. Its Markdown is the same document, with the open
   questions at its end.
+- **Matrix.** A card's row is the row node it sits under, however deep, and its column is
+  the node a link of the placing kind leads to; with two such links it lies in the later
+  column. Cards under no row node have a band of their own, first, and cards in no column
+  are listed under the grid. Where the definition names what a card weighs and what a row
+  can carry, a cell says the sum against the limit, in red when it is over. An arrow runs
+  from what is waited for to what waits, in gold where the one that waits lies in an
+  earlier column, which is said in words under the grid. A page too narrow for the columns
+  reads the cells one after another. Its CSV has a row for each card, with its row, its
+  column and what it waits for.
 - **Markdown** prints the whole artifact: the title, the open questions, then the tree as a
   nested list with each node's attributes and links. Text that would read as markup is
   escaped. The words a node rests on are not printed: the file carries what was made, not
@@ -656,6 +698,10 @@ Each step ends with tests and leaves the app working.
 | 12 | Experts read each other: each brief carries an outline of the session's other artifacts (ALONGSIDE). | An artifact built beside a plan agrees with it on who and when, and still cites only what was said. | Built: two builds tried, both agreed |
 | 13 | The eval counts: two talks, every expert (`expert=all`), each build read by the second reader (`review=1`). | A pass rate for every expert on both talks, and a measure that tells two builder models apart. | Built: twenty of twenty on the default; the reader told the models apart where the checks did not |
 
+| 14 | The ninth family (Matrix), two more readings of an attribute (a count, one of a few words), and the increment planner, a definition and its checks (`src/expert/increment.rs`): teams, iterations, objectives, features, milestones and risks, read as a program board, three tables and an outline. | The checks find a team over its capacity, a feature that lands before what it waits for, what another team waits for and nobody took on, a risk nobody dealt with, an objective with no feature and a low vote; none needed a change to the loop. | Built |
+| 15 | Agreement, for every artifact: `Agreed` in the journal, `Artifact.agreed`, and what changed or was removed since, in the review (`src/ui/artifact/review.rs`). An expert may name who votes and on what (`Expert.signs`). | An artifact is agreed and opened again with no model asked; a later turn's changes are marked until it is agreed again; old journals read as before. | Built |
+| 16 | The increment planner's eval (`examples/increment_eval.rs`): a PI planning talk of twenty-one thoughts, with the train's capacities and days as a note for `grounded=1`. | The plan holds what was said, and each trouble in the talk is on its agenda as a finding or a question. | Built: nine of nine builds met every check |
+
 Steps 1 to 3 give the first usable artifact.
 
 ## Defaults chosen, open to change
@@ -688,7 +734,13 @@ Steps 1 to 3 give the first usable artifact.
   are two engines for one job; the map is the older and the larger. Moving it is the
   largest single step left and the riskiest, since the map is the part that works live.
 - Experts that listen as the talk goes on. The eval now says builds are sound, which was
-  the condition; the pacing the map has must be generalised first.
+  the condition; the pacing the map has must be generalised first. A PI plan that fills in
+  while the teams speak waits on this.
+- Merging sessions recorded apart, such as a planning event's breakout rooms, into one
+  artifact.
+- Telling the expert that its artifact is agreed, saying so in the exports, and keeping
+  what was agreed so that a change undone no longer counts as changed.
+- Who said what. A team's vote or commitment is taken from the words, not from a speaker.
 - The cheaper builder followed by a review and a mending turn, measured against the
   careful builder alone.
 - Keeping a second artifact live while speaking (needs the pacing generalised).

@@ -10707,15 +10707,24 @@ mod tests {
                 "{card}"
             );
         }
-        // The page cuts its second row off, and still every expert can be asked from here.
+        // The page cuts its second row off, and still both rows can be asked from here. A
+        // row under those is a scroll away.
         let page = rect(&rt, "catalogue-page");
-        for each in tacit::expert::ALL {
-            let ask = rect(&rt, &format!("build-{}", each.artifact));
-            assert!(
-                ask[1] + ask[3] <= page[1] + page[3],
-                "{} {ask:?} {page:?}",
-                each.artifact
-            );
+        let reached = |rt: &Runtime<State>, artifact: &str| {
+            let ask = rect(rt, &format!("build-{artifact}"));
+            ask[1] >= page[1] && ask[1] + ask[3] <= page[1] + page[3]
+        };
+        let (near, far) = tacit::expert::ALL.split_at(10);
+        for each in near {
+            assert!(reached(&rt, each.artifact), "{}", each.artifact);
+        }
+        assert!(far.iter().all(|each| !reached(&rt, each.artifact)));
+        let over = (page[0] + page[2] / 2.0, page[1] + page[3] / 2.0);
+        let wheel = rune::WheelEvent::new(0.0, -600.0);
+        rt.wheel_event(wheel.at(over.0, over.1).precise(true));
+        rt.frame(1.5);
+        for each in far {
+            assert!(reached(&rt, each.artifact), "{}", each.artifact);
         }
         // Escape puts the page away, and the map is where it was.
         press(&mut rt, Key::Escape);
@@ -11016,11 +11025,160 @@ mod tests {
         rt.frame(1.0);
         rt
     }
+    /// Every word on screen at or inside the element with this key, a space between.
+    fn told(rt: &Runtime<State>, key: &str) -> String {
+        let elements = rt.elements();
+        let mut shown = elements.iter().filter(|e| !e.exiting);
+        let found = shown.find(|e| e.key.as_deref() == Some(key));
+        let found = found.unwrap_or_else(|| panic!("missing {key}"));
+        let inside = within(rt, key);
+        let texts = std::iter::once(found).chain(&inside);
+        let texts: Vec<&str> = texts.filter_map(|e| e.text.as_deref()).collect();
+        texts.join(" ")
+    }
+    /// The increment as the journal has it.
+    fn increment(rt: &Runtime<State>) -> &tacit::artifact::Artifact {
+        &rt.state.projection.artifacts["increment"]
+    }
+    #[test]
+    fn a_program_board_lays_each_feature_where_its_team_and_its_iteration_meet() {
+        let rt = staged(State::increment_demo(), (1280.0, 900.0));
+        assert!(rt.find("matrix").is_some() && chosen(&rt) == ["output-0"]);
+        // A column to an iteration, in order across the page.
+        let columns = ["it-1", "it-2", "it-3", "it-4"].map(|id| rect(&rt, &format!("column-{id}")));
+        assert!(
+            columns
+                .windows(2)
+                .all(|pair| pair[0][0] + pair[0][2] <= pair[1][0] + 0.5)
+        );
+        // A row to a team, in order down it, under the row of what is no team's.
+        let rows =
+            ["none", "payments", "web", "platform"].map(|id| rect(&rt, &format!("row-{id}")));
+        assert!(
+            rows.windows(2).all(|pair| pair[0][1] < pair[1][1]),
+            "{rows:?}"
+        );
+        // A card lies under its iteration and in its team's row.
+        let lies = |card: &str, column: usize, row: usize| {
+            let [x, y, wide, _] = rect(&rt, &format!("node-{card}"));
+            let [left, _, across, _] = columns[column];
+            let under = x >= left - 0.5 && x + wide <= left + across + 0.5;
+            let below = rows.get(row + 1).is_none_or(|next| y < next[1]);
+            assert!(under && y >= rows[row][1] && below, "{card}");
+        };
+        lies("beta", 2, 0);
+        lies("vault", 0, 1);
+        lies("refunds", 2, 1);
+        lies("step-up", 2, 1);
+        lies("checkout", 1, 2);
+        lies("apple-pay", 0, 2);
+        lies("load-rig", 2, 3);
+        // A cell says what its features come to against what its team can carry.
+        let loads = [
+            ("load-payments-it-1", "13 of 20"),
+            ("load-payments-it-3", "21 of 20"),
+            ("load-web-it-2", "21 of 30"),
+            ("load-platform-it-3", "8 of 24"),
+        ];
+        for (key, load) in loads {
+            assert_eq!(told(&rt, key), load);
+        }
+        // An empty cell comes to nothing, and says nothing.
+        assert!(rt.find("load-payments-it-4").is_none());
+        assert!(rt.find("load-none-it-3").is_none());
+        // What lands before the thing it waits for is said in words, and nothing else is.
+        let early = told(&rt, "early-apple-pay-token-api");
+        assert!(
+            early.contains("Apple Pay button comes before Tokenisation API"),
+            "{early}"
+        );
+        let elements = rt.elements();
+        let keys = elements.iter().filter_map(|e| e.key.as_deref());
+        assert_eq!(keys.filter(|key| key.starts_with("early-")).count(), 1);
+        // What no team has given an iteration is under the board, and not on it.
+        assert!(shows(&rt, "IN NO ITERATION"));
+        let [_, y, _, _] = rect(&rt, "node-secrets");
+        assert!(y > rows[3][1] + rows[3][3] - 0.5);
+    }
+    #[test]
+    fn an_artifact_is_agreed_as_it_stands_and_opened_again_and_no_model_is_asked() {
+        let mut rt = staged(State::increment_demo(), (1280.0, 900.0));
+        let (requests, _responses) = builder(&mut rt.state);
+        rt.state.fold_review(true);
+        rt.invalidate();
+        rt.frame(2.0);
+        // With a question open and things to mend, agreeing is still the room's to do.
+        assert!(reads(&rt, "agree", "Agree as it stands"));
+        assert!(rt.find("reopen").is_none() && rt.find("agreed").is_none());
+        assert_eq!(increment(&rt).agreed, None);
+        click(&mut rt, "agree");
+        rt.frame(3.0);
+        // The agreement is journaled with how the plan stood.
+        let agreed = increment(&rt).agreed.clone().unwrap();
+        assert_eq!(
+            agreed.note,
+            "Agreed with 1 open question and 3 things to mend."
+        );
+        assert!(agreed.stands());
+        let summary = told(&rt, "review-summary");
+        assert!(summary.starts_with("agreed · 1 open question"), "{summary}");
+        assert!(told(&rt, "agreed").contains(&agreed.note));
+        assert!(rt.find("agree").is_none() && rt.find("changed-since").is_none());
+        // Opened again, it is as it was.
+        click(&mut rt, "reopen");
+        rt.frame(4.0);
+        assert_eq!(increment(&rt).agreed, None);
+        assert!(rt.find("agree").is_some() && rt.find("agreed").is_none());
+        assert!(!told(&rt, "review-summary").contains("agreed"));
+        assert!(requests.try_recv().is_err());
+    }
+    #[test]
+    fn what_changed_since_an_agreement_is_marked_until_it_is_agreed_again() {
+        let mut rt = staged(State::agreed_demo(), (1280.0, 900.0));
+        rt.state.fold_review(true);
+        rt.invalidate();
+        rt.frame(2.0);
+        // The teams voted, and the agreement is kept with their votes.
+        let agreed = increment(&rt).agreed.clone().unwrap();
+        assert_eq!(agreed.note, "Confidence: Payments 4, Web 4, Platform 3.");
+        let changed: Vec<&str> = agreed.changed.iter().map(String::as_str).collect();
+        assert_eq!(changed, ["load-rig", "platform"]);
+        // The review says how much moved since, and what.
+        let summary = told(&rt, "review-summary");
+        assert!(summary.starts_with("agreed · 2 changes since"), "{summary}");
+        assert!(told(&rt, "agreed").contains(&agreed.note));
+        assert!(told(&rt, "changed-since").contains("Load test rig · Platform"));
+        assert!(rt.find("removed-since").is_none());
+        // So does each thing that moved, wherever it is read.
+        for view in ["output-0", "output-4"] {
+            click(&mut rt, view);
+            rt.frame(3.0);
+            assert!(
+                told(&rt, "node-load-rig").contains("changed since"),
+                "{view}"
+            );
+            assert!(!told(&rt, "node-vault").contains("changed since"), "{view}");
+        }
+        // Agreed again, the plan stands as it now is.
+        assert!(reads(&rt, "agree", "Agree again"));
+        click(&mut rt, "agree");
+        rt.frame(4.0);
+        let agreed = increment(&rt).agreed.clone().unwrap();
+        assert!(agreed.stands());
+        assert!(
+            agreed
+                .note
+                .starts_with("Confidence: Payments 4, Web 4, Platform 3.")
+        );
+        assert!(!shows(&rt, "changed since") && rt.find("changed-since").is_none());
+        assert!(rt.find("agree").is_none() && rt.find("reopen").is_some());
+    }
     #[test]
     fn every_view_of_every_artifact_keeps_inside_its_page_at_any_width() {
         type Scene = (&'static str, fn() -> State);
-        let scenes: [Scene; 10] = [
+        let scenes: [Scene; 11] = [
             ("planner", State::plan_demo),
+            ("increment-planner", State::increment_demo),
             ("process-designer", State::process_demo),
             ("minute-taker", State::minutes_demo),
             ("decision-analyst", State::decision_demo),

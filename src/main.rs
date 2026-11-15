@@ -367,6 +367,10 @@ fn main() {
                     *s = ui::State::architecture_demo().staffed()
                 }),
                 ("brief", |s| *s = ui::State::brief_demo().staffed()),
+                ("increment", |s| *s = ui::State::increment_demo().staffed()),
+                ("increment-agreed", |s| {
+                    *s = ui::State::agreed_demo().staffed()
+                }),
                 ("saved", |s| *s = ui::State::saved_demo()),
                 ("answer", |s| *s = ui::State::answer_demo()),
                 ("file", |s| *s = ui::State::file_demo()),
