@@ -1,6 +1,8 @@
 # One engine: the design to hand over
 
-Status: written 2026-11-15. Nothing here is built. It follows `design/artifacts.md` (what
+Status: written 2026-11-15. Built since: V1 (live voice is gone), V2 (the old organiser
+and its view, the session video and the mural are gone) and the WebVTT half of P1.
+Nothing else here is built. It follows `design/artifacts.md` (what
 is built) and `design/next-experts.md` (which experts come next and why), and replaces the
 second one's sketch of the engine pieces with types and work packages.
 
@@ -35,7 +37,6 @@ Found by reading the code on 2026-11-15, at `29eb43a`.
 | Mind map | Its own (`Session`: categories, a thought's category, parked, charter) | Code (`agent/step.rs`, `agent/health.rs`) | Its own (`agent/`: three tiers, pacing) | Its own (`ui.rs`, `tree`, about 720 lines) | Owns it |
 | Listener, file reader | Thoughts | Code | Its own, small | None | Shared |
 | Librarian, researcher | Notes on disk | Code | Its own | The knowledge room | Shared |
-| Mural | An image | Code | Its own | Its own | Its own |
 
 Three things stand out.
 
@@ -83,8 +84,8 @@ the part that works live and was tuned by measurement, so it is not rewritten on
    map agent's own eval (M2). **Only if it does as well** does it take over (M3). If it
    does not, the app stays at step 2, which is a sound place to stay.
 
-**The map sheet stays the map's own drawing.** It carries drafts, the mural and motion
-keyed to branches, which no artifact has, and it is bound to `State` throughout. Moving
+**The map sheet stays the map's own drawing.** It carries drafts and motion keyed to
+branches, which no artifact has, and it is bound to `State` throughout. Moving
 it is not worth what it would risk. Other experts get a tree from the graph family (T1).
 
 **The library stays its own store.** Notes live on disk across sessions and are not made
@@ -123,7 +124,7 @@ wrapped at about 92 columns; a `README.md` paragraph is one line.
     cargo fmt
     cargo clippy --locked --all-targets -- -D warnings
     cargo test --locked --all-targets --no-fail-fast
-    TACIT_IMAGE_ART=off cargo run --locked -q -- --scene <name> --snap <file>.png --size 1280x900
+    cargo run --locked -q -- --scene <name> --snap <file>.png --size 1280x900
 
 The last draws a scene to a picture. Look at the picture: a view that passes its tests can
 still read badly. A package that changes no drawing must leave every scene's picture as it
@@ -424,7 +425,7 @@ A new family, so six match sites; model each on `Family::Table`, whose drawing i
 share. X8 (RACI and DACI, two definitions in one file) needs it and R2: exactly one
 accountable is `Ties { links: &["accountable"], to: false, least: 1, most: 1 }`.
 
-### V1. Live voice goes — Recipe, with care
+### V1. Live voice goes — Built
 
 Remove what makes live speech: the recorder and the stream in `src/voice.rs` and
 `src/voice/live.rs`, the voice controls and their state in `src/ui.rs` and
@@ -445,7 +446,15 @@ drove the voice controls are gone and no other test changed; the README no longe
 describes recording, and says a recording made elsewhere can be dropped in. Report the
 lines removed.
 
-### P1. Transcripts read by code — Recipe, with a real file to check against
+### V2. What else went — Built
+
+Chosen by the user on 2026-11-15, to leave one way in (typed words and dropped files) and
+one kind of output (what the shared pieces make): the organiser the map agent replaced
+and the older screen layout; the frame-by-frame video of the window and its export; the
+generated mural. As with voice, every journal event they wrote and its arm in the reducer
+stay, so a session that holds them opens and replays.
+
+### P1. Transcripts read by code — WebVTT built; Word waits for a real file
 
 A new module, `src/transcript.rs`. Pure: text in, turns out.
 
@@ -473,9 +482,9 @@ lines are found and most of the text lies under them.
 format allows). A document or a text that `spoken` reads is a transcript too. The text
 journaled for it is `written(turns)`.
 
-**The Word form is written here from memory of what Teams saves and must be checked
-against a real export before it ships.** Ask the user for one of each form. Tests are
-written from those files with the names changed.
+Built: `transcript::vtt` and `written`, `Kind::Transcript` for `.vtt`, checked against a
+transcript the user saved from Teams. **The Word form is written here from memory of what
+Teams saves and is not built: it waits for a real export to check against.**
 
 ### P2. A thought knows who said it — Recipe, then Measured
 
@@ -632,8 +641,7 @@ H1, M3 and F1 each need a decision first.
    and the engine can do what the map can. M2's numbers are what to decide on.
 2. A real Teams transcript in each form (`.vtt` and `.docx`), an hour long if there is
    one. P1 is checked against it and P3's open points are settled on it.
-3. Whether more should go while we simplify. Not yet looked into, so candidates only: the
-   video of the session (`capture.rs`, `video_archive.rs`), the older organiser and its
-   view (`organizer::organize`, `legacy_view` in `ui.rs`, `direction.rs`). Their journal
-   events would stay readable, as voice's do.
+3. Whether the last leftovers of what was removed should go too: the older radial layout
+   of the map and the hand-drawn motifs of `src/art.rs`, which now show only when an old
+   session is replayed, and the journal's pixel writers, which only a test calls.
 4. The order of the experts after X1–X3.

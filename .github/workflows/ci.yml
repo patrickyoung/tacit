@@ -19,7 +19,6 @@ env:
   CARGO_INCREMENTAL: '0'
   RUST_BACKTRACE: '1'
   RUST_TOOLCHAIN: '1.99.1'
-  TACIT_IMAGE_ART: 'off'
 
 jobs:
   format:
@@ -100,7 +99,7 @@ jobs:
             choco install ffmpeg --yes --no-progress
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - name: Verify video test dependencies
+      - name: Verify FFmpeg for reading dropped audio and video
         run: |
           ffmpeg -version
           ffprobe -version

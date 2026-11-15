@@ -106,9 +106,6 @@ pub(super) struct Desk {
     /// What came of the last thing the user asked of the artifact being read, as the
     /// composer says it.
     pub(super) told: String,
-    /// The recording of an instruction and what it was begun over: an artifact, or with none
-    /// the map. What is spoken is for what was read when the microphone opened.
-    pub(super) spoken: Option<(String, Option<&'static Expert>)>,
     /// Each artifact as it stood before each build: one undo takes back one build.
     before: BTreeMap<&'static str, Vec<Option<Arc<Artifact>>>>,
     /// The node whose sources are shown.
@@ -349,25 +346,6 @@ impl State {
                 format!("Say what to change in the {name}. What you decide stays as you put it.")
             }
             None => format!("Create the {name} first, then say what to change."),
-        }
-    }
-    /// Carries out what a recording of an instruction said, unless what it was begun over is
-    /// no longer what is read: then the words wait in the composer for the user to send.
-    pub(super) fn submit_spoken(&mut self, recording: &str) {
-        let over = |expert: Option<&'static Expert>| expert.map(|expert| expert.artifact);
-        let now = self.reading_artifact();
-        let begun = self.desk.spoken.take().filter(|(id, _)| id == recording);
-        match begun {
-            Some((_, then)) if over(then) != over(now) => {
-                let name = |expert: &Expert| expert.noun();
-                let work = then.map_or_else(|| "map".to_owned(), name);
-                let kept = format!("That was said over the {work}; your instruction is kept here");
-                match now {
-                    Some(_) => self.desk.told = kept,
-                    None => self.direction_status = kept,
-                }
-            }
-            _ => self.submit_direction(),
         }
     }
     /// Asks the expert to change its artifact as the user says. Nothing new is read for it,

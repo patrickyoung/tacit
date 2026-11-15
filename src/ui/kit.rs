@@ -11,8 +11,6 @@ pub(super) fn wash(strength: f32) -> Color {
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
-    Mic,
-    Stop,
     Plus,
     Minus,
     Fit,
@@ -21,7 +19,6 @@ pub(super) enum Icon {
     Pause,
     Save,
     Undo,
-    Image,
     Thread,
     Map,
     Close,
@@ -37,7 +34,6 @@ pub(super) enum Icon {
     Rewind,
     Forward,
     Next,
-    Film,
     Park,
 }
 
@@ -77,20 +73,6 @@ pub(super) fn glyph(icon: Icon, size: f32, ink: Color) -> Shape {
             .fold(s, |s, points| s.stroke(points.to_vec(), w, ink))
     };
     match icon {
-        Icon::Mic => lines(
-            s.stroke_path(&rounded(9.0, 3.0, 6.0, 11.0, 3.0), w, cap, ink)
-                .stroke_path(
-                    &Path::new()
-                        .move_to([5.5, 11.5])
-                        .cubic_to([5.5, 15.1], [8.4, 18.0], [12.0, 18.0])
-                        .cubic_to([15.6, 18.0], [18.5, 15.1], [18.5, 11.5]),
-                    w,
-                    cap,
-                    ink,
-                ),
-            &[&[[12.0, 18.0], [12.0, 21.0]]],
-        ),
-        Icon::Stop => s.fill_path(&rounded(6.5, 6.5, 11.0, 11.0, 2.6), ink),
         Icon::Plus => lines(
             s,
             &[&[[12.0, 5.5], [12.0, 18.5]], &[[5.5, 12.0], [18.5, 12.0]]],
@@ -141,11 +123,6 @@ pub(super) fn glyph(icon: Icon, size: f32, ink: Color) -> Shape {
                 ink,
             ),
             &[&[[9.0, 4.5], [4.5, 9.0], [9.0, 13.5]]],
-        ),
-        Icon::Image => lines(
-            s.stroke_path(&rounded(3.5, 4.5, 17.0, 15.0, 3.2), w, cap, ink)
-                .fill_path(&ring([9.0, 9.8], 1.7), ink),
-            &[&[[6.0, 19.0], [15.5, 10.5], [20.5, 15.0]]],
         ),
         Icon::Thread => lines(
             s,
@@ -264,15 +241,6 @@ pub(super) fn glyph(icon: Icon, size: f32, ink: Color) -> Shape {
             ),
             &[&[[18.0, 6.0], [18.0, 18.0]]],
         ),
-        Icon::Film => s
-            .stroke_path(&rounded(3.5, 6.5, 12.0, 11.0, 2.6), w, cap, ink)
-            .stroke_with(
-                vec![[15.5, 10.6], [20.5, 7.6], [20.5, 16.4], [15.5, 13.4]],
-                false,
-                w,
-                cap,
-                ink,
-            ),
         // The sign over a parking lot.
         Icon::Park => s
             .stroke_path(&rounded(3.5, 3.5, 17.0, 17.0, 4.2), w, cap, ink)

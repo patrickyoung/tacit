@@ -1,26 +1,6 @@
-mod capture;
 mod ui;
 fn main() {
     let args: Vec<_> = std::env::args().collect();
-    if let Some(index) = args.iter().position(|a| a == "--export-video") {
-        let result = (|| -> std::io::Result<()> {
-            let path = args
-                .get(index + 1)
-                .ok_or_else(|| std::io::Error::other("--export-video needs SESSION OUTPUT.mkv"))?;
-            let output = args
-                .get(index + 2)
-                .ok_or_else(|| std::io::Error::other("--export-video needs SESSION OUTPUT.mkv"))?;
-            let journal = tacit::timeline::Journal::read(std::path::Path::new(path))?;
-            tacit::video_archive::export(&journal, std::path::Path::new(output))?;
-            println!("Original lossless video exported to {output}");
-            Ok(())
-        })();
-        if let Err(error) = result {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
-    }
     if let Some(index) = args.iter().position(|a| a == "--check-audio") {
         let result = (|| -> Result<(), String> {
             let path = std::path::Path::new(
@@ -270,24 +250,6 @@ fn main() {
         }
         return;
     }
-    if std::env::args().any(|a| a == "--check-image") {
-        let result = tacit::organizer::CloudConfig::from_env()
-            .and_then(|c| c.ok_or("OpenRouter key is not configured".into()))
-            .and_then(|c| {
-                tacit::generated_art::check_demo(&c, &ui::State::themed_demo().projection.session)
-            });
-        match result {
-            Ok(path) => println!(
-                "Generated demo art validated and cached: {}",
-                path.display()
-            ),
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
     if std::env::args().any(|a| a == "--check-openrouter") {
         let result = (|| -> Result<(), String> {
             let config = tacit::organizer::CloudConfig::from_env()?
@@ -324,7 +286,7 @@ fn main() {
     }
     if std::env::args().any(|a| a == "--check-hex") {
         match tacit::voice::check_installed() {
-            Ok(()) => println!("Hex desktop capture is ready. Microphone was not opened."),
+            Ok(()) => println!("Hex is ready to transcribe dropped audio and video."),
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);
@@ -360,25 +322,20 @@ fn main() {
         ("saved", |s| *s = ui::State::saved_demo()),
         ("answer", |s| *s = ui::State::answer_demo()),
         ("file", |s| *s = ui::State::file_demo()),
-        ("art-draw", |s| *s = ui::State::art_demo()),
-        ("generated", |s| *s = ui::State::generated_demo()),
     ];
-    rune::run_with(
-        rune::AppSpec {
-            min_size: Some((820.0, 640.0)),
-            scenes: Vec::leak([own, ui::MADE].concat()),
-            on_key: Some(ui::on_key),
-            setup: Some(ui::setup),
-            poll: Some(ui::poll),
-            ..rune::AppSpec::new(
-                "Tacit — a thought taking shape",
-                (1280.0, 860.0),
-                ui::State::load,
-                ui::view,
-            )
-        },
-        capture::Capture::default(),
-    );
+    rune::run(rune::AppSpec {
+        min_size: Some((820.0, 640.0)),
+        scenes: Vec::leak([own, ui::MADE].concat()),
+        on_key: Some(ui::on_key),
+        setup: Some(ui::setup),
+        poll: Some(ui::poll),
+        ..rune::AppSpec::new(
+            "Tacit — a thought taking shape",
+            (1280.0, 860.0),
+            ui::State::load,
+            ui::view,
+        )
+    });
 }
 
 /// One turn of the map agent, asked of its tier's model, with the knowledge base when there

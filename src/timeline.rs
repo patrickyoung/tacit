@@ -435,7 +435,7 @@ impl Projection {
                 for art in &scene.artwork {
                     self.retain_artwork(SessionArtwork {
                         mural: art.mural.clone(),
-                        scope: if art.key == crate::generated_art::CENTRAL_KEY {
+                        scope: if art.key == crate::artist::CENTRAL_KEY {
                             ArtworkScope::Map
                         } else {
                             ArtworkScope::Theme

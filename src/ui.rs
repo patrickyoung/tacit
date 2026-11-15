@@ -10,11 +10,9 @@ use rune::{
 use std::path::PathBuf;
 use tacit::{
     art::{self, Garden, Style},
-    generated_art::{self, Gallery},
     model::{Role, Session, classify},
     session_event::SessionEvent,
     storage,
-    voice::{self, Command as VoiceCommand, Event as VoiceEvent},
 };
 
 // Linear-light values. sRGB: paper #F4F1EA, ink #17211C, muted #5A645E, line #DDD7CA,
@@ -87,17 +85,6 @@ const TEAL: Color = Color {
     a: 1.0,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum VoiceState {
-    Checking,
-    Ready,
-    Starting,
-    Recording,
-    Finishing,
-    Cancelling,
-    Unavailable,
-}
-
 /// A dropped file on its way onto the map.
 struct FileJob {
     id: u64,
@@ -132,17 +119,7 @@ pub struct State {
     journal: Option<tacit::timeline::Journal>,
     archive_only: bool,
     replay: Option<Replay>,
-    pixel_replay: bool,
-    pixel_image: Option<(String, rune::Image)>,
-    last_pixels: Option<([u8; 32], tacit::timeline::PixelFrame)>,
-    video_export: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
-    video_destination_pending: bool,
-    saved_video: Option<PathBuf>,
     replay_audio: Option<(String, rune::Player)>,
-    replay_images: std::collections::HashMap<String, rune::Image>,
-    image_cache: rune::ImageCache,
-    art_assets: std::collections::HashMap<rune::ImageId, String>,
-    modern_ui: bool,
     camera_zoom: rune::Live<f32>,
     camera_pan: rune::Live<[f32; 2]>,
     zoom_readout: rune::LiveText,
@@ -155,7 +132,6 @@ pub struct State {
     /// Which way each stroke of the map ran, and how often it has turned over.
     bearings: std::cell::RefCell<std::collections::HashMap<String, (bool, u32)>>,
     /// The maps a `file` scene has yet to show, and the second each is due.
-    steps: std::collections::VecDeque<(f64, Session)>,
     drag_pan: [f32; 2],
     transcript_expanded: bool,
     transcript_following: bool,
@@ -166,10 +142,12 @@ pub struct State {
     viewport: [f32; 2],
     map_viewport: [f32; 2],
     reduced_motion: bool,
-    active_recording: Option<String>,
+    /// What a session recorded by voice was still hearing, shown when it is played back.
     live_text: String,
     art: Garden,
-    gallery: Gallery,
+    /// The map grows from a hub at its middle. An older session's scenes may replay in the
+    /// radial composition they were recorded in.
+    mural_layout: bool,
     art_style: Style,
     art_active: bool,
     pub draft: TextEdit,
@@ -184,17 +162,13 @@ pub struct State {
     status: String,
     read_only: bool,
     story: bool,
-    /// The map agent, when OpenRouter is configured; `worker` is the local model otherwise.
+    /// The map agent, when OpenRouter is configured.
     agent: Option<tacit::agent::Worker>,
     pace: tacit::agent::pace::Pace,
-    worker: Option<tacit::organizer::Worker>,
     settled_at: f64,
     busy: bool,
     pulse: f32,
     revision: u64,
-    requested: Option<u64>,
-    observed: u64,
-    due: f64,
     organizer_status: String,
     previewed_draft: String,
     revealed_selection: Option<u64>,
@@ -221,44 +195,11 @@ pub struct State {
     /// What experts build from the conversation, and the worker that builds it.
     desk: artifact::Desk,
     builder: Option<tacit::expert::worker::Worker>,
-    voice_worker: Option<voice::Worker>,
-    voice_state: VoiceState,
+    /// What became of the last words read in: a dropped file, or what it was cut into.
     voice_status: String,
-    voice_started: f64,
-    voice_seconds: u64,
 }
 impl State {
     pub fn load() -> Self {
-        if let Some(index) = rune::extra_args()
-            .iter()
-            .position(|a| a == "--capture-demo")
-        {
-            let Some(path) = rune::extra_args().get(index + 1) else {
-                return Self {
-                    read_only: true,
-                    status: "--capture-demo needs a new session path".into(),
-                    ..Self::empty()
-                };
-            };
-            let path = std::path::PathBuf::from(path);
-            let mut state = Self::demo();
-            if tacit::timeline::root_for(&path).exists() {
-                state.read_only = true;
-                state.status = "Capture fixture path already exists".into();
-                return state;
-            }
-            match tacit::timeline::Journal::open(&path, state.projection.session.clone()) {
-                Ok(journal) => {
-                    state.projection = journal.projection.clone();
-                    state.journal = Some(journal);
-                }
-                Err(error) => {
-                    state.read_only = true;
-                    state.status = error.to_string();
-                }
-            }
-            return state;
-        }
         if rune::extra_args().iter().any(|a| a == "--demo") {
             return Self::demo();
         }
@@ -292,7 +233,6 @@ impl State {
                         journal: Some(journal),
                         read_only: true,
                         archive_only: true,
-                        pixel_replay: args.iter().any(|a| a == "--replay-pixels"),
                         replay: Some(Replay {
                             at_ms,
                             playing: false,
@@ -351,9 +291,6 @@ impl State {
             ..Self::empty()
         };
         state.restore_scene(scene, now);
-        state
-            .gallery
-            .set_session_identity(state.path.as_ref().unwrap());
         Ok(state)
     }
     fn refresh_sessions(&mut self) {
@@ -371,21 +308,14 @@ impl State {
         }
     }
     fn can_switch_session(&mut self) -> bool {
-        if matches!(
-            self.voice_state,
-            VoiceState::Starting
-                | VoiceState::Recording
-                | VoiceState::Finishing
-                | VoiceState::Cancelling
-        ) || !self.pending_recordings.is_empty()
+        if !self.pending_recordings.is_empty()
             || !self.reading.is_empty()
             || !self.filing.is_empty()
-            || self.video_busy()
             || self.directing()
             || self.queued_direction.is_some()
         {
             self.status =
-                "Finish recording, transcription, reading or filing files, map guidance, or video export before switching sessions".into();
+                "Finish reading or filing files and map guidance before switching sessions".into();
             return false;
         }
         true
@@ -412,12 +342,6 @@ impl State {
             if self.read_only {
                 return;
             }
-        }
-        if let Some(journal) = &mut self.journal
-            && let Err(e) = journal.end_pixels()
-        {
-            self.status = format!("Cannot close capture: {e}");
-            return;
         }
         next.library_base = self.library_base.clone();
         next.refresh_sessions();
@@ -471,17 +395,7 @@ impl State {
             journal: None,
             archive_only: false,
             replay: None,
-            pixel_replay: false,
-            pixel_image: None,
-            video_export: None,
-            video_destination_pending: false,
-            saved_video: None,
-            last_pixels: None,
             replay_audio: None,
-            replay_images: Default::default(),
-            art_assets: Default::default(),
-            image_cache: rune::ImageCache::new(std::sync::Arc::new(|| {})),
-            modern_ui: true,
             camera_zoom: rune::Live::new(1.0),
             camera_pan: rune::Live::new([0.0; 2]),
             zoom_readout: rune::LiveText::new("100%"),
@@ -490,7 +404,6 @@ impl State {
             framed: Default::default(),
             gliding: Default::default(),
             bearings: Default::default(),
-            steps: Default::default(),
             drag_pan: [0.0; 2],
             transcript_expanded: false,
             transcript_following: true,
@@ -501,10 +414,9 @@ impl State {
             viewport: [1280.0, 860.0],
             map_viewport: [0.0; 2],
             reduced_motion: false,
-            active_recording: None,
             live_text: String::new(),
             art: Garden::default(),
-            gallery: Gallery::default(),
+            mural_layout: true,
             art_style: Style::default(),
             art_active: false,
             draft: TextEdit::new(""),
@@ -521,14 +433,10 @@ impl State {
             story: false,
             agent: None,
             pace: Default::default(),
-            worker: None,
             settled_at: -10.0,
             busy: false,
             pulse: 0.0,
             revision: 0,
-            requested: None,
-            observed: 0,
-            due: 0.0,
             organizer_status: "Offline · local rules".into(),
             previewed_draft: String::new(),
             revealed_selection: None,
@@ -549,11 +457,7 @@ impl State {
             researcher: None,
             desk: Default::default(),
             builder: None,
-            voice_worker: None,
-            voice_state: VoiceState::Unavailable,
-            voice_status: "Hex is not connected".into(),
-            voice_started: 0.0,
-            voice_seconds: 0,
+            voice_status: String::new(),
         }
     }
     pub fn themed_demo() -> Self {
@@ -613,25 +517,10 @@ impl State {
     /// A map as the agent leaves it: keyword labels, a repeat combined with the thought it
     /// repeats, cross-links, a thread to read, and a parking lot of each kind.
     /// A map saved as JSON by `agent_eval frames=DIR`, named by `TACIT_SCENE_SESSION`, shown
-    /// as a snapshot. Without one it is the plain demo. `TACIT_SCENE_STORY` names a directory
-    /// written by `story_video` instead, and its maps are shown in turn, each at its time on
-    /// the timeline.
+    /// as a snapshot. Without one it is the plain demo.
     pub fn file_demo() -> Self {
         let mut s = Self::demo();
         let read = |path: PathBuf| std::fs::read_to_string(path).ok();
-        if let Some(dir) = std::env::var_os("TACIT_SCENE_STORY").map(PathBuf::from) {
-            let timeline = read(dir.join("timeline.json"))
-                .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(&text).ok());
-            for step in timeline.unwrap_or_default() {
-                let map = step["file"].as_str().and_then(|file| read(dir.join(file)));
-                if let Some(session) = map.and_then(|text| serde_json::from_str(&text).ok()) {
-                    s.steps
-                        .push_back((step["at"].as_f64().unwrap_or(0.0), session));
-                }
-            }
-            s.projection.session = s.steps.pop_front().map(|step| step.1).unwrap_or_default();
-            return s;
-        }
         let saved = std::env::var_os("TACIT_SCENE_SESSION")
             .and_then(|path| read(path.into()))
             .and_then(|text| serde_json::from_str(&text).ok());
@@ -650,7 +539,7 @@ impl State {
             "We should audit unused servers.",
             "Coming back to meetings, having one owner for each decision would help too.",
             "Hybrid days might change all of this.",
-            "Hang on, is this still recording?",
+            "Hang on, did everyone get the invite?",
         ] {
             session.add(text);
         }
@@ -747,16 +636,6 @@ impl State {
         });
         s
     }
-    pub fn generated_demo() -> Self {
-        let mut s = Self::themed_demo();
-        s.gallery.load_demo(&s.projection.session);
-        s
-    }
-    pub fn art_demo() -> Self {
-        let mut s = Self::themed_demo();
-        s.art = Garden::default();
-        s
-    }
     pub fn demo() -> Self {
         Self {
             art: Garden::settled(&Session::demo()),
@@ -767,405 +646,8 @@ impl State {
             ..Self::empty()
         }
     }
-    fn voice_command(&mut self, command: VoiceCommand) {
-        let command = if command == VoiceCommand::Cancel && !self.direction_mode {
-            VoiceCommand::Finish
-        } else {
-            command
-        };
-        if self.read_only && !matches!(command, VoiceCommand::Finish | VoiceCommand::Cancel) {
-            return;
-        }
-        let allowed = match command {
-            VoiceCommand::Check => matches!(
-                self.voice_state,
-                VoiceState::Ready | VoiceState::Unavailable
-            ),
-            VoiceCommand::Start => {
-                self.voice_state == VoiceState::Ready
-                    && !self.directing()
-                    && !self.desk.directed()
-                    && self.queued_direction.is_none()
-            }
-            VoiceCommand::Retry(_) => matches!(
-                self.voice_state,
-                VoiceState::Ready | VoiceState::Unavailable
-            ),
-            VoiceCommand::Finish | VoiceCommand::Cancel => {
-                self.voice_state == VoiceState::Recording
-            }
-        };
-        if !allowed {
-            return;
-        }
-        if self
-            .voice_worker
-            .as_ref()
-            .is_none_or(|w| w.send.send(command.clone()).is_err())
-        {
-            self.voice_state = VoiceState::Unavailable;
-            self.voice_status = "Hex connection is unavailable; restart Tacit.".into();
-            return;
-        }
-        (self.voice_state, self.voice_status) = match command {
-            VoiceCommand::Check => (VoiceState::Checking, "Connecting to Hex…".into()),
-            VoiceCommand::Start => (VoiceState::Starting, "Opening the microphone…".into()),
-            VoiceCommand::Finish => (
-                VoiceState::Finishing,
-                "Microphone stopping · transcribing with Hex…".into(),
-            ),
-            VoiceCommand::Cancel => (VoiceState::Cancelling, "Discarding recording…".into()),
-            VoiceCommand::Retry(_) => (VoiceState::Finishing, "Transcribing saved audio…".into()),
-        };
-    }
-    fn receive_voice(&mut self, event: VoiceEvent, now: f64) {
-        match event {
-            VoiceEvent::Partial { id, text } => {
-                if self.active_recording.as_ref() == Some(&id)
-                    && !self
-                        .projection
-                        .transcripts
-                        .iter()
-                        .any(|(key, _, _)| key == &id)
-                {
-                    self.live_text = text;
-                }
-            }
-            VoiceEvent::Segment { id, segment, cue } => {
-                if self.active_recording.as_ref() != Some(&id)
-                    || self.read_only
-                    || self
-                        .projection
-                        .transcripts
-                        .iter()
-                        .any(|(key, _, _)| key == &id)
-                {
-                    return;
-                }
-                if self.projection.direction_recordings.contains(&id) {
-                    self.live_text = cue.text;
-                } else {
-                    self.receive_speech_segment(&id, segment, cue);
-                }
-            }
-            VoiceEvent::LiveStatus { id, message } => {
-                if self.active_recording.as_ref() == Some(&id) {
-                    self.live_text = message.clone();
-                    self.voice_status = message;
-                }
-            }
-            VoiceEvent::Started { id, started } => {
-                if self.modern_ui {
-                    self.selected = None;
-                }
-                self.live_text.clear();
-                self.active_recording = Some(id.clone());
-                let start_ms = self.journal.as_ref().map_or(0, |j| {
-                    j.now_ms()
-                        .saturating_sub(started.elapsed().as_millis() as u64)
-                });
-                let mut events = vec![tacit::timeline::Event::RecordingStarted {
-                    id: id.clone(),
-                    start_ms,
-                }];
-                if self.direction_mode {
-                    self.desk.spoken = Some((id.clone(), self.reading_artifact()));
-                    events.push(tacit::timeline::Event::RecordingDirected { id });
-                }
-                self.timeline_event(tacit::timeline::Event::Transaction { events });
-            }
-            VoiceEvent::AudioSaved(recording) => {
-                let result = (|| -> std::io::Result<()> {
-                    let Some(journal) = &mut self.journal else {
-                        return Ok(());
-                    };
-                    let asset = journal.import(&recording.path, "wav")?;
-                    let audio = tacit::timeline::Audio {
-                        id: recording.id.clone(),
-                        asset,
-                        start_ms: journal
-                            .entries
-                            .iter()
-                            .flat_map(|e| e.event.leaves())
-                            .find_map(|e| match e {
-                                tacit::timeline::Event::RecordingStarted { id, start_ms }
-                                    if id == &recording.id =>
-                                {
-                                    Some(*start_ms)
-                                }
-                                _ => None,
-                            })
-                            .unwrap_or_else(|| {
-                                journal
-                                    .now_ms()
-                                    .saturating_sub(recording.started.elapsed().as_millis() as u64)
-                            }),
-                        duration_ms: recording.duration_ms(),
-                        sample_rate: recording.sample_rate,
-                        samples: recording.samples,
-                    };
-                    journal.append(
-                        journal.now_ms(),
-                        tacit::timeline::Event::AudioSaved { audio },
-                    )?;
-                    journal.export_vtt()?;
-                    self.projection = journal.projection.clone();
-                    Ok(())
-                })();
-                if let Err(error) = result {
-                    self.read_only = true;
-                    self.status = format!("Audio archive failed: {error}");
-                }
-            }
-            VoiceEvent::TimedTranscript { id, text, cues } => {
-                if self.read_only {
-                    return;
-                }
-                if self
-                    .projection
-                    .transcripts
-                    .iter()
-                    .any(|(key, _, _)| key == &id)
-                {
-                    self.voice_state = VoiceState::Ready;
-                    self.active_recording = None;
-                    self.live_text.clear();
-                    return;
-                }
-                if self.projection.speech_segments.contains_key(&id)
-                    && !self.projection.direction_recordings.contains(&id)
-                {
-                    let existing = self.projection.speech_segments.get(&id).unwrap().clone();
-                    let consistent = existing.values().all(|segment| cues.contains(&segment.cue));
-                    if consistent {
-                        for cue in &cues {
-                            if !self
-                                .projection
-                                .speech_segments
-                                .get(&id)
-                                .is_some_and(|s| s.values().any(|old| &old.cue == cue))
-                            {
-                                let next = self
-                                    .projection
-                                    .speech_segments
-                                    .get(&id)
-                                    .and_then(|s| s.keys().max())
-                                    .copied()
-                                    .unwrap_or(0)
-                                    + 1;
-                                self.receive_speech_segment(&id, next, cue.clone());
-                            }
-                        }
-                    }
-                    if self
-                        .dispatch(tacit::timeline::Event::Transcript {
-                            recording: id.clone(),
-                            cues,
-                            text,
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                    if let Some(j) = &self.journal
-                        && let Err(error) = j.export_vtt()
-                    {
-                        self.status = format!("WebVTT export failed: {error}");
-                    }
-                    self.active_recording = None;
-                    self.voice_state = VoiceState::Ready;
-                    self.live_text.clear();
-                    // The complete transcript is new editorial context even when every
-                    // live window was already mapped. Invalidate an in-flight review.
-                    self.revision += 1;
-                    self.voice_status = if consistent {
-                        "Recording saved · live concepts retained".into()
-                    } else {
-                        "Final transcription differs from live windows. Full transcript and audio saved; live concepts retained without duplication.".into()
-                    };
-                    self.save();
-                    return;
-                }
-                self.active_recording = None;
-                self.live_text.clear();
-                let mut events = vec![tacit::timeline::Event::Transcript {
-                    recording: id.clone(),
-                    cues,
-                    text: text.clone(),
-                }];
-                if self.projection.direction_recordings.contains(&id) {
-                    if self
-                        .dispatch(tacit::timeline::Event::Transaction { events })
-                        .is_err()
-                    {
-                        return;
-                    }
-                    if let Some(j) = &self.journal
-                        && let Err(error) = j.export_vtt()
-                    {
-                        self.status = format!("WebVTT export failed: {error}");
-                    }
-                    self.voice_state = VoiceState::Ready;
-                    self.direction_mode = true;
-                    self.direction_draft = TextEdit::new(&text);
-                    self.submit_spoken(&id);
-                    return;
-                }
-                let thought_id = self.projection.session.next_id;
-                let has_words = !text.trim().is_empty();
-                if has_words {
-                    events.push(tacit::timeline::Event::SessionChanged {
-                        change: SessionEvent::capture(&self.projection.session, &text),
-                    });
-                    events.push(tacit::timeline::Event::TranscriptLinked {
-                        recording: id,
-                        thought_id,
-                    });
-                    self.checkpoint();
-                }
-                if self
-                    .dispatch(tacit::timeline::Event::Transaction { events })
-                    .is_err()
-                {
-                    return;
-                }
-                if let Some(j) = &self.journal
-                    && let Err(error) = j.export_vtt()
-                {
-                    self.status = format!("WebVTT export failed: {error}");
-                }
-                self.voice_state = VoiceState::Ready;
-                if has_words {
-                    self.selected = Some(thought_id);
-                    self.save();
-                    self.schedule_recording_split(thought_id, &text);
-                } else {
-                    self.voice_status = "No speech heard. Try again.".into();
-                }
-            }
-            VoiceEvent::Ready => {
-                self.voice_state = VoiceState::Ready;
-                self.voice_status = "Hex ready · transcription stays local".into();
-            }
-            VoiceEvent::Recording => {
-                self.voice_state = VoiceState::Recording;
-                self.voice_started = now;
-                self.voice_seconds = 0;
-                self.voice_status = "Listening with Hex".into();
-            }
-            VoiceEvent::Transcript(words) => {
-                if self.direction_mode && !self.read_only {
-                    self.voice_state = VoiceState::Ready;
-                    self.direction_draft = TextEdit::new(&words);
-                    self.submit_direction();
-                    return;
-                }
-                self.voice_state = VoiceState::Ready;
-                if words.trim().is_empty() {
-                    self.voice_status = "No speech heard. Try again.".into();
-                } else {
-                    if self.read_only {
-                        return;
-                    }
-                    self.checkpoint();
-                    let id = self.projection.session.next_id;
-                    if self
-                        .dispatch_session(SessionEvent::capture(&self.projection.session, &words))
-                        .is_err()
-                    {
-                        return;
-                    }
-                    self.selected = Some(id);
-                    self.save();
-                    self.schedule_recording_split(id, &words);
-                }
-            }
-            VoiceEvent::Cancelled => {
-                self.live_text.clear();
-                if let Some(id) = self.active_recording.take() {
-                    self.timeline_event(tacit::timeline::Event::RecordingCancelled { id });
-                }
-                self.voice_state = VoiceState::Ready;
-                self.voice_status = "Recording discarded".into();
-            }
-            VoiceEvent::Error(message) => {
-                self.timeline_event(tacit::timeline::Event::Failure {
-                    operation: "recording/transcription".into(),
-                    message: message.clone(),
-                });
-                self.voice_state = VoiceState::Unavailable;
-                self.voice_status = message;
-            }
-        }
-    }
-    fn receive_speech_segment(&mut self, recording: &str, segment: u64, cue: tacit::timeline::Cue) {
-        if self.read_only || self.replay.is_some() {
-            return;
-        }
-        if let Some(existing) = self
-            .projection
-            .speech_segments
-            .get(recording)
-            .and_then(|s| s.get(&segment))
-        {
-            if existing.cue != cue {
-                self.voice_status =
-                    "Conflicting live segment ignored; final transcript will be saved".into();
-            }
-            return;
-        }
-        let thought_id = self.projection.session.next_id;
-        let text = cue.text.clone();
-        let events = vec![
-            tacit::timeline::Event::SessionChanged {
-                change: SessionEvent::capture(&self.projection.session, &text),
-            },
-            tacit::timeline::Event::SpeechSegment {
-                recording: recording.into(),
-                segment,
-                cue,
-                thought_id,
-            },
-        ];
-        // Reject malformed/replayed windows without disabling a healthy journal.
-        if self
-            .projection
-            .clone()
-            .apply(&tacit::timeline::Event::Transaction {
-                events: events.clone(),
-            })
-            .is_err()
-        {
-            self.voice_status = "Invalid live segment ignored; audio remains recorded".into();
-            return;
-        }
-        self.checkpoint();
-        if self
-            .dispatch(tacit::timeline::Event::Transaction { events })
-            .is_err()
-        {
-            return;
-        }
-        self.live_text.clear();
-        if !self.modern_ui {
-            self.selected = Some(thought_id);
-        }
-        self.save();
-        self.schedule_recording_split(thought_id, &text);
-    }
     fn toggle_direction(&mut self) {
         if self.replay.is_some() || self.read_only {
-            return;
-        }
-        if matches!(
-            self.voice_state,
-            VoiceState::Starting
-                | VoiceState::Recording
-                | VoiceState::Finishing
-                | VoiceState::Cancelling
-        ) {
-            self.direction_status = "Finish this recording before changing input mode".into();
-            self.voice_status = self.direction_status.clone();
             return;
         }
         self.direction_mode = !self.direction_mode;
@@ -1175,7 +657,7 @@ impl State {
         self.agent.is_some() && self.pace.flying(tacit::agent::Tier::Direct)
     }
     /// Queue what the user asked of the map. The next frame hands it to the agent, once
-    /// nothing spoken is still on its way to becoming a thought.
+    /// nothing read in is still on its way to becoming a thought.
     fn submit_direction(&mut self) {
         if self.read_only || self.replay.is_some() || self.directing() {
             return;
@@ -1724,48 +1206,28 @@ impl State {
         let _ = self.dispatch(event);
     }
 
-    fn record_presentation(&mut self, _reason: &str) {
-        let _ = self.commit_presentation(None);
+    /// Whether what is on screen is kept as a scene of the session. What is read in the
+    /// knowledge room or in an artifact is no part of it, and neither is a replay.
+    fn recording(&self) -> bool {
+        let aside = self.sessions_open || self.room.open || self.desk.open.is_some();
+        self.journal.is_some() && !self.read_only && self.replay.is_none() && !aside
     }
-    fn commit_presentation(
-        &mut self,
-        pixels: Option<tacit::timeline::PixelFrame>,
-    ) -> Result<(), String> {
+    fn record_presentation(&mut self, _reason: &str) {
+        let _ = self.commit_presentation();
+    }
+    fn commit_presentation(&mut self) -> Result<(), String> {
         // What is read in the knowledge room or in an artifact is not part of the session's
         // recording.
-        let aside = self.sessions_open || self.room.open || self.desk.open.is_some();
-        if aside || self.replay.is_some() || self.read_only || self.journal.is_none() {
+        if !self.recording() {
             return Ok(());
         }
         let result = (|| -> std::io::Result<()> {
             let journal = self.journal.as_mut().unwrap();
-            let mut artwork = Vec::new();
-            for layer in &self.gallery.layers {
-                let asset = if let Some(asset) = self.art_assets.get(&layer.image.id()) {
-                    asset.clone()
-                } else {
-                    let bytes = layer.encoded.as_ref().ok_or_else(|| {
-                        std::io::Error::other("Illustration source bytes unavailable")
-                    })?;
-                    let asset = journal.import_bytes(bytes, "png")?;
-                    self.art_assets.insert(layer.image.id(), asset.clone());
-                    asset
-                };
-                artwork.push(tacit::timeline::Artwork {
-                    mural: layer.mural.clone(),
-                    key: layer.key.clone(),
-                    fingerprint: layer.fingerprint.clone(),
-                    slot: layer.slot,
-                    asset,
-                    born: layer.born,
-                    retired: layer.retired,
-                });
-            }
             let mut garden = self.art.clone();
             garden.now = 0.0;
             let scene = tacit::timeline::Scene {
-                mural_layout: self.gallery.mural_layout,
-                workspace: self.modern_ui.then(|| tacit::presentation::Workspace {
+                mural_layout: self.mural_layout,
+                workspace: Some(tacit::presentation::Workspace {
                     camera: tacit::camera::Camera {
                         zoom: self.camera_zoom.get(),
                         pan: self.camera_pan.get(),
@@ -1786,12 +1248,12 @@ impl State {
                 style: self.art_style,
                 story: self.story,
                 garden,
-                artwork,
+                artwork: vec![],
                 busy: self.busy,
                 settled_at: self.settled_at,
                 organizer_status: self.organizer_status.clone(),
                 voice_status: self.voice_status.clone(),
-                art_status: self.gallery.status.clone(),
+                art_status: String::new(),
                 map_scroll: self.map_scroll.get(),
                 story_scroll: self.story_scroll.get(),
                 inspector_scroll: self.inspector_scroll.get(),
@@ -1799,11 +1261,7 @@ impl State {
                 map_viewport: self.map_viewport,
                 reduced_motion: self.reduced_motion,
             };
-            if let Some(frame) = pixels {
-                journal.present_pixels(journal.now_ms(), scene, frame)?;
-            } else {
-                journal.present_scene(journal.now_ms(), scene)?;
-            }
+            journal.present_scene(journal.now_ms(), scene)?;
             // Presentation commits cannot change session content.
             self.projection = journal.projection.clone();
             Ok(())
@@ -1837,7 +1295,6 @@ impl State {
         now: f64,
         projection: Option<tacit::timeline::Projection>,
     ) {
-        self.modern_ui = self.replay.is_none() || scene.workspace.is_some();
         if let Some(w) = &scene.workspace {
             self.camera_zoom.set(w.camera.zoom);
             self.camera_pan.set(w.camera.pan);
@@ -1866,44 +1323,6 @@ impl State {
         }
         self.viewport = scene.viewport;
         self.map_viewport = scene.map_viewport;
-        let pixel_gap = self.projection.pixel_capture_active == Some(false)
-            && self
-                .journal
-                .as_ref()
-                .is_some_and(|j| (now * 1000.0).round() < j.duration() as f64);
-        if self.replay.is_some() && self.pixel_replay && !pixel_gap {
-            if let Some(frame) = &self.projection.pixel_frame {
-                if self
-                    .pixel_image
-                    .as_ref()
-                    .is_none_or(|(asset, _)| asset != &frame.asset)
-                {
-                    let loaded = (|| -> std::io::Result<rune::Image> {
-                        let path = self.journal.as_ref().unwrap().asset(&frame.asset)?;
-                        let image = self.image_cache.load(std::fs::read(path)?);
-                        image
-                            .wait()
-                            .map_err(|e| std::io::Error::other(e.to_string()))?;
-                        Ok(image)
-                    })();
-                    match loaded {
-                        Ok(image) => self.pixel_image = Some((frame.asset.clone(), image)),
-                        Err(error) => {
-                            self.pixel_image = None;
-                            self.status = format!("Original frame unavailable: {error}");
-                            if let Some(r) = &mut self.replay {
-                                r.playing = false;
-                            }
-                        }
-                    }
-                }
-            } else {
-                self.pixel_image = None;
-            }
-        }
-        if self.pixel_replay && pixel_gap {
-            self.pixel_image = None;
-        }
         self.draft = TextEdit::new(scene.draft);
         self.selected = scene.selected;
         self.art_style = if self.replay.is_some() {
@@ -1914,84 +1333,25 @@ impl State {
         self.story = scene.story;
         self.art = scene.garden;
         self.art.now = render_now;
-        self.gallery.now = render_now;
-        self.gallery.mural_layout = self.replay.is_none() || scene.mural_layout;
+        self.mural_layout = self.replay.is_none() || scene.mural_layout;
         self.reduced_motion = scene.reduced_motion;
         self.busy = scene.busy;
         self.settled_at = scene.settled_at;
         self.pulse = ((render_now * 3.0).sin() as f32 + 1.0) / 2.0;
         self.organizer_status = scene.organizer_status;
         self.voice_status = scene.voice_status;
-        self.gallery.status = scene.art_status;
-        self.gallery.layers = scene
-            .artwork
-            .into_iter()
-            .filter_map(|a| {
-                // Live editing resumes from the archived pixels, even if the PNG cache
-                // was pruned. Replay reuses decoded handles without reading bytes per frame.
-                let encoded = if self.replay.is_none() && a.mural.is_some() && a.retired.is_none() {
-                    self.journal
-                        .as_ref()
-                        .and_then(|j| j.asset(&a.asset).ok())
-                        .and_then(|p| std::fs::read(p).ok())
-                        .map(std::sync::Arc::new)
-                } else {
-                    None
-                };
-                let image = if let Some(image) = self.replay_images.get(&a.asset) {
-                    image.clone()
-                } else {
-                    let path = self.journal.as_ref()?.asset(&a.asset).ok()?;
-                    let bytes = std::fs::read(path).ok()?;
-                    let image = self.image_cache.load(bytes);
-                    if rune::is_headless() {
-                        let _ = image.wait();
-                    }
-                    self.replay_images.insert(a.asset.clone(), image.clone());
-                    image
-                };
-                self.art_assets.insert(image.id(), a.asset.clone());
-                Some(generated_art::Layer {
-                    encoded,
-                    mural: a.mural,
-                    key: a.key,
-                    fingerprint: a.fingerprint,
-                    slot: a.slot,
-                    image,
-                    born: a.born,
-                    retired: a.retired,
-                })
-            })
-            .collect();
-    }
-    fn video_busy(&self) -> bool {
-        self.video_destination_pending || self.video_export.is_some()
-    }
-    fn first_video_frame_ms(&self) -> Option<u64> {
-        self.journal.as_ref()?.entries.iter().find_map(|entry| {
-            entry
-                .event
-                .leaves()
-                .any(|event| matches!(event, tacit::timeline::Event::Pixels { .. }))
-                .then_some(entry.at_ms)
-        })
     }
     fn replay_start_ms(&self) -> u64 {
-        self.pixel_replay
-            .then(|| self.first_video_frame_ms())
-            .flatten()
-            .or_else(|| self.journal.as_ref()?.first_frame_ms())
-            .unwrap_or(0)
+        let first = |journal: &tacit::timeline::Journal| journal.first_frame_ms();
+        self.journal.as_ref().and_then(first).unwrap_or(0)
     }
     fn can_play_session(&self) -> bool {
         self.journal.is_some()
             && (self.replay.is_some() || !self.read_only)
-            && !self.voice_in_progress()
             && self.pending_recordings.is_empty()
             && !self.directing()
             && self.queued_direction.is_none()
             && self.desk.busy().is_none()
-            && !self.video_busy()
     }
     fn play_session(&mut self) {
         if !self.can_play_session() {
@@ -2005,194 +1365,19 @@ impl State {
             replay.last_tick = None;
         }
     }
-    fn choose_video_file(&mut self, tx: &mut Tx) {
-        if !self.can_play_session() || self.first_video_frame_ms().is_none() {
-            return;
-        }
-        let title: String = self
-            .session_name
-            .chars()
-            .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
-            .take(64)
-            .collect();
-        let title = if title.trim().is_empty() {
-            "Tacit session"
-        } else {
-            title.trim()
-        };
-        let options = rune::FileDialogOptions {
-            title: "Save session video".into(),
-            file_name: Some(format!("{title}-{}.mkv", tacit::timeline::unix_ms())),
-            ..Default::default()
-        }
-        .filter("Lossless video", &["mkv"]);
-        self.video_destination_pending = true;
-        tx.save_file(options, |s: &mut State, result, _| {
-            s.video_destination_pending = false;
-            match result {
-                Ok(Some(path)) => s.export_video_to(path),
-                Ok(None) => {}
-                Err(error) => s.status = format!("Cannot choose a video destination: {error}"),
-            }
-        });
-    }
-    fn export_video_to(&mut self, mut output: PathBuf) {
-        if !self.can_play_session() || self.first_video_frame_ms().is_none() {
-            return;
-        }
-        if output.extension().is_none() {
-            output.set_extension("mkv");
-        }
-        if output.extension().and_then(|s| s.to_str()) != Some("mkv") {
-            self.status = "Choose an .mkv filename for the lossless video".into();
-            return;
-        }
-        if output.exists() {
-            self.status = "That file already exists · choose a new video filename".into();
-            return;
-        }
-        // Freeze the journal before the worker reads it. Live capture stays paused
-        // until export completes, so the audio and pixels share a stable endpoint.
-        if self.replay.is_none() {
-            self.toggle_replay();
-        }
-        if self.replay.is_none() {
-            return;
-        }
-        let Some(journal) = &self.journal else {
-            return;
-        };
-        let source = journal.root.clone();
-        let (send, receive) = std::sync::mpsc::channel();
-        self.video_export = Some(receive);
-        self.status = "Saving video with original audio…".into();
-        let wake = self.wake.clone();
-        std::thread::spawn(move || {
-            let result = tacit::timeline::Journal::read(&source)
-                .and_then(|journal| tacit::video_archive::export(&journal, &output))
-                .map(|()| output)
-                .map_err(|e| e.to_string());
-            let _ = send.send(result);
-            if let Some(wake) = wake {
-                wake();
-            }
-        });
-    }
-    fn show_saved_video(&mut self) {
-        let Some(path) = &self.saved_video else {
-            return;
-        };
-        #[cfg(target_os = "macos")]
-        let result = std::process::Command::new("open")
-            .arg("-R")
-            .arg(path)
-            .status();
-        #[cfg(target_os = "windows")]
-        let result = std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .status();
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let result = std::process::Command::new("xdg-open")
-            .arg(path.parent().unwrap_or(path))
-            .status();
-        match result {
-            Ok(status) if status.success() => {}
-            _ => {
-                self.status = format!(
-                    "Video saved at {} · could not open its folder",
-                    path.display()
-                )
-            }
-        }
-    }
-    pub fn capturing_pixels(&self) -> bool {
-        let aside = self.sessions_open || self.room.open || self.desk.open.is_some();
-        self.journal.is_some() && !self.read_only && self.replay.is_none() && !aside
-    }
-    pub fn capture_failed(&mut self, error: String) {
-        self.timeline_event(tacit::timeline::Event::Failure {
-            operation: "original video capture".into(),
-            message: error.clone(),
-        });
-        self.read_only = true;
-        self.status = format!("Original video capture failed: {error}. Editing stopped.");
-    }
-    pub fn record_pixels(
-        &mut self,
-        size: (u32, u32),
-        scale: f32,
-        pixels: &[u8],
-    ) -> Result<(), String> {
-        if !self.capturing_pixels() {
-            return Err("Original pixel capture is not active".into());
-        }
-        self.journal
-            .as_mut()
-            .ok_or("No archive for original pixels")?
-            .begin_pixels()
-            .map_err(|e| e.to_string())?;
-        let raw_hash = *blake3::hash(pixels).as_bytes();
-        let asset = if let Some((previous, frame)) = &self.last_pixels
-            && previous == &raw_hash
-            && (frame.width, frame.height) == size
-        {
-            frame.asset.clone()
-        } else {
-            let bytes = tacit::video_archive::png_bytes(size.0, size.1, pixels)
-                .map_err(|e| e.to_string())?;
-            self.journal
-                .as_ref()
-                .ok_or("No archive for original pixels")?
-                .import_bytes(&bytes, "png")
-                .map_err(|e| e.to_string())?
-        };
-        let frame = tacit::timeline::PixelFrame {
-            asset,
-            width: size.0,
-            height: size.1,
-            scale,
-            content_hash: tacit::timeline::content_hash(&self.projection.session)
-                .map_err(|e| e.to_string())?,
-        };
-        self.commit_presentation(Some(frame.clone()))?;
-        self.last_pixels = Some((raw_hash, frame));
-        Ok(())
-    }
     fn prepare_replay(&mut self) -> std::io::Result<()> {
         let journal = self
             .journal
             .as_ref()
             .ok_or_else(|| std::io::Error::other("No session archive"))?;
         journal.validate_replay()?;
-        if journal.entries.iter().flat_map(|e| e.event.leaves()).any(|e| matches!(e, tacit::timeline::Event::Failure { operation, .. } if operation == "original video capture")) {
-            self.status = "Original video is incomplete · available frames can be inspected".into();
-        }
-        for art in &journal.projection.artwork {
-            if !self.replay_images.contains_key(&art.asset) {
-                let bytes = std::fs::read(journal.asset(&art.asset)?)?;
-                let image = self.image_cache.load(bytes);
-                image.wait().map_err(|error| {
-                    std::io::Error::other(format!(
-                        "Cannot decode replay artwork {}: {error}",
-                        art.asset
-                    ))
-                })?;
-                self.replay_images.insert(art.asset.clone(), image);
-            }
-        }
         Ok(())
     }
     fn toggle_replay(&mut self) {
-        if self.archive_only || self.video_busy() {
+        if self.archive_only {
             return;
         }
-        if matches!(
-            self.voice_state,
-            VoiceState::Recording
-                | VoiceState::Starting
-                | VoiceState::Finishing
-                | VoiceState::Cancelling
-        ) || !self.pending_recordings.is_empty()
+        if !self.pending_recordings.is_empty()
             || self.directing()
             || self.queued_direction.is_some()
             || self.desk.busy().is_some()
@@ -2211,14 +1396,7 @@ impl State {
                 );
             }
             self.read_only = false;
-            self.pixel_image = None;
-            self.voice_state = VoiceState::Unavailable;
-            self.voice_status = "Replay ended · reconnect Hex to record".into();
         } else if self.journal.is_some() && !self.read_only {
-            if let Err(error) = self.journal.as_mut().unwrap().end_pixels() {
-                self.capture_failed(error.to_string());
-                return;
-            }
             self.record_presentation("replay boundary");
             if self.read_only {
                 return;
@@ -2227,8 +1405,6 @@ impl State {
                 self.status = format!("Cannot replay: {error}");
                 return;
             }
-            self.gallery.suspend();
-            self.pixel_replay = self.first_video_frame_ms().is_some();
             self.replay = Some(Replay {
                 at_ms: self.replay_start_ms(),
                 playing: false,
@@ -2285,6 +1461,17 @@ impl State {
             })
             .unwrap_or_else(|| "Session replay · original audio and saved model results".into())
     }
+    /// Words that arrive in one piece become one thought, which is then cut into its ideas.
+    fn hear(&mut self, words: &str) -> Option<u64> {
+        self.checkpoint();
+        let id = self.projection.session.next_id;
+        let heard = SessionEvent::capture(&self.projection.session, words);
+        self.dispatch_session(heard).ok()?;
+        self.selected = Some(id);
+        self.save();
+        self.schedule_recording_split(id, words);
+        Some(id)
+    }
     fn recover_transcripts(&mut self) {
         let Some(j) = &self.journal else {
             return;
@@ -2307,14 +1494,8 @@ impl State {
             {
                 Some(expected)
             } else {
-                let direction_mode = self.direction_mode;
-                self.direction_mode = false; // This legacy transcript was captured as brainstorming.
-                self.receive_voice(
-                    VoiceEvent::Transcript(text),
-                    self.journal.as_ref().unwrap().now_ms() as f64 / 1000.0,
-                );
-                self.direction_mode = direction_mode;
-                self.selected
+                // This legacy transcript was captured as brainstorming.
+                self.hear(&text)
             };
             if let Some(thought_id) = id {
                 self.timeline_event(tacit::timeline::Event::TranscriptLinked {
@@ -2332,24 +1513,8 @@ impl State {
             }) {
                 self.direction_mode = true;
                 self.direction_draft = TextEdit::new(text);
-                self.direction_status = "Saved spoken direction recovered. Apply it when ready.".into();
+                self.direction_status = "Saved direction recovered. Apply it when ready.".into();
         }
-    }
-    fn retry_transcript(&mut self) {
-        let Some(j) = &self.journal else {
-            return;
-        };
-        let Some(audio) = j.projection.audio.iter().rev().find(|a| {
-            !j.projection
-                .transcripts
-                .iter()
-                .any(|(id, _, _)| id == &a.id)
-        }) else {
-            return;
-        };
-        // Retained originals have recording IDs as filenames, independent of the content-addressed copy.
-        let path = j.root.join("recordings").join(format!("{}.wav", audio.id));
-        self.voice_command(VoiceCommand::Retry(path));
     }
     fn checkpoint(&mut self) {
         self.revision += 1;
@@ -2520,17 +1685,6 @@ fn label(content: impl Into<String>, size: f32, color: Color) -> El {
         .font(TextStyle::new(size, 400.0))
         .color(color)
         .wrap()
-}
-fn button(content: &str, key: &str, action: impl Fn(&mut State) + 'static) -> El {
-    label(content, 12.0, INK)
-        .key(key)
-        .role("button")
-        .focusable(true)
-        .px(12.0)
-        .py(8.0)
-        .radius(16.0)
-        .hover(kit::wash(1.6))
-        .on_press(action)
 }
 fn enabled(control: El, available: bool) -> El {
     if available {
@@ -2750,15 +1904,11 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
         .max()
         .unwrap_or(0);
     let indent = depth as f32 * 88.0;
-    let mural = s.gallery.mural_layout;
+    let mural = s.mural_layout;
     let width = if mural {
         1300.0 + indent * 2.0
-    } else if s.modern_ui {
-        1100.0 + indent * 2.0
-    } else if s.replay.is_some() && s.map_viewport[0] > 0.0 {
-        s.map_viewport[0]
     } else {
-        cx.layout_size("map").map_or(920.0, |size| size[0])
+        1100.0 + indent * 2.0
     }
     .max(if depth > 0 {
         920.0 + indent * 2.0
@@ -2851,28 +2001,14 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
     height = height.max(if mural { 640.0 } else { 460.0 });
     let center = [width / 2.0, height / 2.0];
     let leaf_w = (width * 0.27).min(255.0);
-    let mural_w = (width - 2.0 * (leaf_w + indent + 80.0)).clamp(360.0, 640.0);
-    let mural_h = mural_w * 2.0 / 3.0;
-    let mural_art = mural
-        && s.art_style != Style::Off
-        && s.gallery.layers.iter().any(|l| {
-            l.key == generated_art::CENTRAL_KEY
-                && l.mural.is_some()
-                && if cx.is_reduced_motion() {
-                    l.retired.is_none()
-                } else {
-                    l.opacity(s.gallery.now) > 0.0
-                }
-        });
-    let reserve_art = mural_art && s.replay.is_none();
     // Where the lowest idea ends: framing follows the ideas, not the paper beneath them.
     let extent = counts
         .iter()
         .enumerate()
         .map(|(group, count)| offsets[group / 2] + (*count).max(1) as f32 * 72.0 - 18.0)
         .fold(0.0, f32::max);
-    // Until a mural arrives, the central idea is the hub every theme grows from.
-    let hub = (mural && !mural_art).then(|| {
+    // The central idea is the hub every theme grows from.
+    let hub = mural.then(|| {
         [
             center[0],
             if counts.is_empty() {
@@ -2901,20 +2037,6 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
         };
         let start = if let Some(hub) = hub {
             hub
-        } else if reserve_art {
-            // Transparent faces and objects must not expose branch strokes: each theme buds
-            // beside the mural, level with its own ideas.
-            [
-                center[0]
-                    + if left {
-                        -mural_w / 2.0 - 12.0
-                    } else {
-                        mural_w / 2.0 + 12.0
-                    },
-                fork_y,
-            ]
-        } else if mural {
-            center
         } else {
             [
                 center[0] + if left { -64.0 } else { 64.0 },
@@ -3081,8 +2203,7 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
             });
             let note = match id {
                 None => "Growing · Enter to keep".to_string(),
-                Some(_) if s.modern_ui => String::from(if pinned { "Pinned" } else { "" }),
-                Some(id) => format!("{:02}{}", id, if pinned { " · pinned" } else { "" }),
+                Some(_) => String::from(if pinned { "Pinned" } else { "" }),
             };
             let mut node = kit::leaf(
                 col()
@@ -3153,33 +2274,6 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
         .absolute(0.0, 0.0)
         .size(width, height)
     };
-    let synthesis_size = (width - 2.0 * (leaf_w + indent + 26.0)).clamp(250.0, 420.0);
-    let synthesis_coverage = if cx.is_reduced_motion() {
-        if s.gallery
-            .layers
-            .iter()
-            .any(|l| l.key == generated_art::CENTRAL_KEY && l.retired.is_none())
-        {
-            1.0
-        } else {
-            0.0
-        }
-    } else {
-        s.gallery.coverage(generated_art::CENTRAL_KEY)
-    };
-    // Let the synthesis take visual priority where the inner theme margins overlap it.
-    let theme_visibility = |x: f32, y: f32, size: f32| {
-        let half = synthesis_size / 2.0;
-        if x < center[0] + half
-            && x + size > center[0] - half
-            && y < center[1] + half
-            && y + size > center[1] - half
-        {
-            1.0 - 0.85 * synthesis_coverage
-        } else {
-            1.0
-        }
-    };
     let mut sheet = el().key("tree-sheet").w(width).h(height);
     let mut art_layer = el()
         .key("background-art")
@@ -3228,90 +2322,8 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
                 .key(format!("theme-art-{}", layer.serial))
                 .absolute(x, y)
                 .size(size, size)
-                .opacity(
-                    opacity
-                        * (1.0 - s.gallery.coverage(&layer.concept.key))
-                        * theme_visibility(x, y, size),
-                ),
+                .opacity(opacity),
             );
-        }
-    }
-    if s.art_style != Style::Off {
-        let size = (width / 2.0 - leaf_w - 94.0 - indent).clamp(56.0, 140.0);
-        for layer in &s.gallery.layers {
-            if mural {
-                if layer.key != generated_art::CENTRAL_KEY
-                    || layer.mural.is_none()
-                    || (cx.is_reduced_motion() && layer.retired.is_some())
-                {
-                    continue;
-                }
-                // Crossfade complete scenes; a strip reveal would break continuity.
-                let alpha = if cx.is_reduced_motion() {
-                    1.0
-                } else {
-                    layer.opacity(s.gallery.now) * layer.progress(s.gallery.now)
-                };
-                art_layer = art_layer.child(
-                    el().key(format!("generated-{}-{}", layer.key, layer.fingerprint))
-                        .absolute(center[0] - mural_w / 2.0, center[1] - mural_h / 2.0)
-                        .size(mural_w, mural_h)
-                        .opacity(alpha)
-                        .pixels(layer.image.pixels()),
-                );
-                continue;
-            }
-            if cx.is_reduced_motion() && layer.retired.is_some() {
-                continue;
-            }
-            let slot = layer.slot;
-            let x = if slot % 2 == 0 {
-                leaf_w + 25.0 + indent
-            } else {
-                width - leaf_w - 25.0 - size - indent
-            };
-            let y = offsets.get(slot / 2).copied().unwrap_or(height - 180.0)
-                - if slot < 2 { 20.0 } else { 70.0 };
-            let central = layer.key == generated_art::CENTRAL_KEY;
-            let size = if central { synthesis_size } else { size };
-            let (x, y) = if central {
-                (center[0] - size / 2.0, center[1] - size / 2.0)
-            } else {
-                (x, y)
-            };
-            let progress = if cx.is_reduced_motion() {
-                1.0
-            } else {
-                layer.progress(s.gallery.now)
-            };
-            let opacity = if cx.is_reduced_motion() {
-                1.0
-            } else {
-                layer.opacity(s.gallery.now)
-            };
-            let art = el()
-                .key(format!("generated-{}-{}", layer.key, layer.fingerprint))
-                .absolute(x, y)
-                .size(size, size)
-                .opacity(
-                    opacity * progress.min(0.4) / 0.4
-                        * if central {
-                            0.82
-                        } else {
-                            theme_visibility(x, y, size)
-                        },
-                )
-                .child(
-                    el().absolute(0.0, 0.0)
-                        .size(size, size * progress)
-                        .clip_fade(0.0, 0.0, 0.0, if progress < 1.0 { 16.0 } else { 0.0 })
-                        .child(
-                            el().pixels(layer.image.pixels())
-                                .absolute(0.0, 0.0)
-                                .size(size, size),
-                        ),
-                );
-            art_layer = art_layer.child(art);
         }
     }
     let mut branches = el().key("tree-branches").size(width, height);
@@ -3326,10 +2338,6 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
     } else {
         sheet.child(art_layer).child(branches)
     };
-    if !mural && synthesis_coverage > 0.0 && s.art_style != Style::Off {
-        // Keep the title legible over the synthesis artwork.
-        sheet = sheet.child(cloud_paper().key("synthesis-title-mask"));
-    }
     for node in labels {
         sheet = sheet.child(node);
     }
@@ -3372,17 +2380,6 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
             .motion(kit::SNAP)
             .motion_intent(rune::MotionIntent::OVERSHOOT)
             .child(card.max_w(380.0))
-    } else if mural {
-        col()
-            .key("central-idea")
-            .absolute(center[0] - mural_w / 2.0, center[1] - mural_h / 2.0 - 76.0)
-            .size(mural_w, 60.0)
-            .center()
-            .gap(6.0)
-            .child(
-                kit::caption(short_label(&s.projection.session.title), 20.0, 600.0, INK).truncate(),
-            )
-            .child(eyebrow)
     } else {
         col()
             .key("central-idea")
@@ -3413,117 +2410,32 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
                 }),
             )
     });
-    if s.modern_ui {
-        // Frame the ideas and what they grow from, not the unused paper below them.
-        let focus = if let Some(hub) = hub {
-            extent.max(hub[1] + 60.0) + 9.0
-        } else if mural {
-            extent.max(center[1] + mural_h / 2.0) + 9.0
-        } else {
-            height
-        };
-        return workspace::canvas(s, sheet, [width, focus.min(height)]);
-    }
-    let map = col()
-        .key("map")
-        .on_layout(|s: &mut State, rect| {
-            if s.replay.is_none() {
-                s.map_viewport = [rect[2], rect[3]];
-            }
-        })
-        .on_scroll_offset({
-            let offset = s.map_scroll.clone();
-            move |pos| {
-                offset.set(pos.offset);
-            }
-        })
-        .w(0.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .h_full()
-        .child(sheet)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
-    if s.replay.is_some() && s.map_viewport.iter().all(|v| *v > 0.0) {
-        map.w(s.map_viewport[0])
-            .min_w(s.map_viewport[0])
-            .max_w(s.map_viewport[0])
-            .h(s.map_viewport[1])
-            .min_h(s.map_viewport[1])
-            .max_h(s.map_viewport[1])
-            .grow(0.0)
+    // Frame the ideas and what they grow from, not the unused paper below them.
+    let focus = if let Some(hub) = hub {
+        extent.max(hub[1] + 60.0) + 9.0
     } else {
-        map
-    }
+        height
+    };
+    workspace::canvas(s, sheet, [width, focus.min(height)])
 }
-fn save_video_button(s: &State) -> El {
-    let has_video = s.first_video_frame_ms().is_some();
-    enabled(
-        kit::tool(
-            Some(kit::Icon::Save),
-            if s.video_export.is_some() {
-                "Saving video…"
-            } else {
-                "Save video"
-            },
-            "export-video",
-            |_| {},
-        )
-        .on_press_tx(State::choose_video_file)
-        .help(if has_video {
-            "Choose where to save the original video and audio. Live capture pauses while saving."
-        } else {
-            "This session has no recorded video frames. Scene playback is still available."
-        }),
-        has_video && s.can_play_session(),
-    )
-}
-fn saved_video_button(s: &State) -> El {
-    if let Some(path) = &s.saved_video {
-        kit::tool(
-            Some(kit::Icon::Folder),
-            if cfg!(target_os = "macos") {
-                "Show in Finder"
-            } else {
-                "Show in folder"
-            },
-            "show-video",
-            State::show_saved_video,
-        )
-        .help(path.display().to_string())
-    } else {
-        el()
-    }
-}
-fn session_video_controls(s: &State) -> El {
+fn session_controls(s: &State) -> El {
     if s.journal.is_none() || s.replay.is_some() || s.archive_only {
         return el();
     }
-    row()
-        .gap(2.0)
-        .center_y()
-        .child(enabled(
-            kit::tool(
-                Some(kit::Icon::Play),
-                if s.first_video_frame_ms().is_some() {
-                    "Play video"
-                } else {
-                    "Play session"
-                },
-                "replay",
-                State::play_session,
-            )
-            .help(if s.can_play_session() {
-                "Watch this session from the beginning with its original audio."
-            } else {
-                "Finish recording, transcription or map guidance before playback."
-            }),
-            s.can_play_session(),
-        ))
-        .child(save_video_button(s))
-        .child(saved_video_button(s))
+    enabled(
+        kit::tool(
+            Some(kit::Icon::Play),
+            "Play session",
+            "replay",
+            State::play_session,
+        )
+        .help(if s.can_play_session() {
+            "Watch this session from the beginning."
+        } else {
+            "Finish reading files or map guidance before playback."
+        }),
+        s.can_play_session(),
+    )
 }
 fn replay_controls(s: &State) -> El {
     let replay = s.replay.as_ref().unwrap();
@@ -3589,44 +2501,16 @@ fn replay_controls(s: &State) -> El {
             )
             .ml(8.0),
         );
-    let actions = row()
-        .gap(2.0)
-        .center_y()
-        .child(if s.first_video_frame_ms().is_some() {
-            kit::tool(
-                Some(kit::Icon::Film),
-                if s.pixel_replay {
-                    "Scene replay"
-                } else {
-                    "Video playback"
-                },
-                "replay-renderer",
-                |s| {
-                    s.pixel_replay = !s.pixel_replay;
-                    s.seek_replay(0);
-                    if let Some(replay) = &mut s.replay {
-                        replay.last_projected = None;
-                    }
-                },
-            )
-        } else {
-            kit::caption("Scene playback · no recorded video", 11.5, 500.0, MUTED).px(8.0)
-        })
-        .child(save_video_button(s))
-        .child(saved_video_button(s))
-        .child(if s.archive_only {
-            kit::caption("Saved archive", 11.5, 500.0, MUTED).px(8.0)
-        } else {
-            enabled(
-                kit::tool(
-                    Some(kit::Icon::Back),
-                    "Back to live",
-                    "back-live",
-                    State::toggle_replay,
-                ),
-                !s.video_busy(),
-            )
-        });
+    let actions = row().gap(2.0).center_y().child(if s.archive_only {
+        kit::caption("Saved archive", 11.5, 500.0, MUTED).px(8.0)
+    } else {
+        kit::tool(
+            Some(kit::Icon::Back),
+            "Back to live",
+            "back-live",
+            State::toggle_replay,
+        )
+    });
     kit::card(col().key("replay-controls"))
         .gap(10.0)
         .padding(12.0)
@@ -3660,733 +2544,17 @@ fn sessions_button(s: &State) -> El {
         return el();
     }
     kit::tool(Some(kit::Icon::Sidebar), "Sessions", "sessions", |s| {
-        if !s.read_only
-            && s.replay.is_none()
-            && let Some(journal) = &mut s.journal
-            && let Err(e) = journal.end_pixels()
-        {
-            s.status = format!("Cannot pause capture: {e}");
-            return;
-        }
         s.refresh_sessions();
         s.session_name_edit = TextEdit::new(&s.session_name);
         s.sessions_open = !s.sessions_open;
     })
 }
-fn sessions_view(s: &State) -> El {
-    let mut items = col().gap(8.0).grow(1.0).min_h(0.0).scroll(ScrollSpec {
-        stick_bottom: false,
-    });
-    for (index, entry) in s.session_entries.iter().enumerate() {
-        let path = entry.path.clone();
-        let current = s.path.as_ref() == Some(&path);
-        items = items.child(
-            button(
-                &format!(
-                    "{}{}",
-                    entry.name,
-                    if current { "  ·  current" } else { "" }
-                ),
-                &format!("session-{index}"),
-                move |s| s.switch_session(path.clone()),
-            )
-            .fill(if current { LINE } else { WHITE }),
-        );
-    }
-    col()
-        .w_full()
-        .h_full()
-        .padding(28.0)
-        .gap(18.0)
-        .fill(PAPER)
-        .child(
-            row()
-                .center_y()
-                .child(label("Your sessions", 28.0, INK).grow(1.0))
-                .child(button("Back", "sessions-back", |s| s.sessions_open = false)),
-        )
-        .child(label(
-            "Separate thoughts, recordings, artwork, and replay history for every session.",
-            14.0,
-            MUTED,
-        ))
-        .child(items)
-        .child(
-            text_input(&s.session_name_edit, TextStyle::new(16.0, 400.0))
-                .key("session-name")
-                .h(44.0)
-                .color(INK)
-                .placeholder("Session name", MUTED)
-                .on_edit(|s: &mut State| &mut s.session_name_edit),
-        )
-        .child(
-            row()
-                .gap(12.0)
-                .child(button(
-                    "New session",
-                    "session-create",
-                    State::create_session,
-                ))
-                .child(button(
-                    "Rename current",
-                    "session-rename",
-                    State::rename_session,
-                )),
-        )
-        .child(label(s.status.clone(), 12.0, MUTED))
-}
-fn legacy_view(s: &State, cx: &mut Cx<State>) -> El {
-    if s.sessions_open {
-        return sessions_view(s);
-    }
-    if s.replay.is_some() {
-        cx.reduced_motion(s.reduced_motion);
-    }
-    let reduced_motion = cx.is_reduced_motion();
-    let wide = if s.replay.is_some() {
-        s.viewport[0] >= 1080.0
-    } else {
-        cx.layout_size("root").is_none_or(|size| size[0] >= 1080.0)
-    };
-    let header = row()
-        .w_full()
-        .center_y()
-        .gap(16.0)
-        .child(label("tacit", 32.0, INK).font(TextStyle::new(32.0, 500.0).tracking(-1.5)))
-        .child(
-            label(
-                if !s.session_name.is_empty() {
-                    &s.session_name
-                } else {
-                    "A FIELD GUIDE TO YOUR THINKING"
-                },
-                10.0,
-                MUTED,
-            )
-            .grow(1.0),
-        )
-        .child(sessions_button(s))
-        .child(button(
-            if s.story {
-                "Show map"
-            } else {
-                "Read the thread"
-            },
-            "toggle-story",
-            |s| {
-                if s.replay.is_none() {
-                    s.story = !s.story;
-                }
-            },
-        ))
-        .child(button(s.art_style.label(), "art-style", |s| {
-            if s.replay.is_none() {
-                s.art_style = s.art_style.toggle();
-            }
-        }))
-        .child(button("Undo", "undo", State::undo));
-    let title = col()
-        .gap(8.0)
-        .child(label("Let your thoughts branch out.", 20.0, INK))
-        .child(label(
-            format!(
-                "{} thoughts  /  one living tree  /  follow a branch",
-                s.projection.session.thoughts.len()
-            ),
-            12.0,
-            MUTED,
-        ));
-    let main = if s.story {
-        col().key("story").on_scroll_offset({let offset=s.story_scroll.clone();move |p|{offset.set(p.offset);}}).grow(1.0).min_h(0.0).gap(20.0).padding(26.0)
-            .child(label("THE THREAD SO FAR", 11.0, GREEN))
-            .child(label(s.projection.session.narrative(), 23.0, INK).selectable(true))
-            .child(label(if s.projection.session.interpretation.is_some() { "A model interpretation. Bracketed numbers refer to your original thoughts; relationships remain hypotheses." } else { "A reading order assembled from your words, not an inferred causal explanation." }, 12.0, MUTED))
-            .scroll(ScrollSpec { stick_bottom: false })
-    } else {
-        tree(s, cx)
-    };
-    let mut workspace = row().h(0.0).grow(1.0).min_h(0.0).gap(28.0).child(main);
-    if wide {
-        workspace = workspace
-            .child(el().w(1.0).h_full().fill(LINE))
-            .child(inspector(s));
-    }
-    let draft_role = classify(&s.draft.text);
-    let mut voice_controls = row().gap(8.0).center_y().child(
-        label(
-            if s.voice_state == VoiceState::Recording {
-                format!(
-                    "● Listening  {:02}:{:02}",
-                    s.voice_seconds / 60,
-                    s.voice_seconds % 60
-                )
-            } else {
-                s.voice_status.clone()
-            },
-            12.0,
-            if s.voice_state == VoiceState::Recording {
-                RED
-            } else {
-                MUTED
-            },
-        )
-        .grow(1.0)
-        .min_w(0.0),
-    );
-    voice_controls = match s.voice_state {
-        VoiceState::Ready => voice_controls.child(
-            button("Listen", "voice-start", |s| {
-                s.voice_command(VoiceCommand::Start)
-            })
-            .fill(PAPER),
-        ),
-        VoiceState::Recording => voice_controls
-            .child(if s.direction_mode {
-                button("Cancel", "voice-cancel", |s| {
-                    s.voice_command(VoiceCommand::Cancel)
-                })
-            } else {
-                el()
-            })
-            .child(
-                button(
-                    if s.direction_mode {
-                        "Stop & direct"
-                    } else {
-                        "Finish recording"
-                    },
-                    "voice-stop",
-                    |s| s.voice_command(VoiceCommand::Finish),
-                )
-                .fill(PAPER),
-            ),
-        VoiceState::Unavailable => {
-            voice_controls.child(button("Reconnect Hex", "voice-check", |s| {
-                s.voice_command(VoiceCommand::Check)
-            }))
-        }
-        _ => voice_controls,
-    };
-    let composer = col()
-        .key("composer")
-        .child(
-            row()
-                .center_y()
-                .gap(12.0)
-                .child(button(
-                    if s.direction_mode {
-                        "Brainstorm"
-                    } else {
-                        "Brainstorm ✓"
-                    },
-                    "mode-brainstorm",
-                    |s| {
-                        if s.direction_mode {
-                            s.toggle_direction();
-                        }
-                    },
-                ))
-                .child(button(
-                    if s.direction_mode {
-                        "Direct the map ✓"
-                    } else {
-                        "Direct the map"
-                    },
-                    "mode-direct",
-                    |s| {
-                        if !s.direction_mode {
-                            s.toggle_direction();
-                        }
-                    },
-                ))
-                .child(label(
-                    if s.direction_mode {
-                        "Instructions change the map; they never become thoughts."
-                    } else {
-                        "Capture ideas · switch to Direct the map for editing instructions"
-                    },
-                    12.0,
-                    MUTED,
-                )),
-        )
-        .child(voice_controls)
-        .child(if s.live_text.is_empty() {
-            el()
-        } else {
-            col()
-                .gap(3.0)
-                .child(label(
-                    "LIVE TRANSCRIPT · provisional until the speech segment finishes",
-                    10.0,
-                    MUTED,
-                ))
-                .child(
-                    label(s.live_text.clone(), 14.0, INK)
-                        .key("live-transcript")
-                        .max_h(56.0)
-                        .scroll(ScrollSpec { stick_bottom: true }),
-                )
-        })
-        .gap(8.0)
-        .padding(14.0)
-        .fill(WHITE)
-        .border(1.0, LINE)
-        .radius(12.0)
-        .child(
-            row()
-                .gap(12.0)
-                .center_y()
-                .child(
-                    text_input(
-                        if s.direction_mode {
-                            &s.direction_draft
-                        } else {
-                            &s.draft
-                        },
-                        TextStyle::new(16.0, 400.0),
-                    )
-                    .key("thought-input")
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h(44.0)
-                    .color(INK)
-                    .placeholder(
-                        if s.direction_mode {
-                            "Move the budget thoughts into Costs; put Decisions first…"
-                        } else {
-                            "A thought, a question, a loose thread…"
-                        },
-                        MUTED,
-                    )
-                    .on_edit(|s: &mut State| {
-                        if s.direction_mode {
-                            &mut s.direction_draft
-                        } else {
-                            &mut s.draft
-                        }
-                    })
-                    .on_submit(|s: &mut State, _| s.capture()),
-                )
-                .child(
-                    button(
-                        if s.direction_mode {
-                            if s.directing() {
-                                "Considering…"
-                            } else {
-                                "Apply direction ↗"
-                            }
-                        } else {
-                            "Keep thought ↗"
-                        },
-                        "capture",
-                        State::capture,
-                    )
-                    .fill(PAPER),
-                ),
-        )
-        .child(label(
-            if s.direction_mode {
-                s.direction_status.clone()
-            } else if s.draft.text.trim().is_empty() {
-                "Enter to keep  ·  Shift+Enter for a new line  ·  your words stay yours".into()
-            } else if !s.projection.session.categories.is_empty() {
-                "Taking root · keep this thought to find its theme".into()
-            } else {
-                format!(
-                    "Finding a home: {}  ·  suggestion from local rules",
-                    draft_role.label()
-                )
-            },
-            11.0,
-            MUTED,
-        ));
-    let mut root = col()
-        .key("root")
-        .on_layout(move |s: &mut State, rect| {
-            if s.replay.is_none() {
-                s.viewport = [rect[2], rect[3]];
-                s.reduced_motion = reduced_motion;
-            }
-        })
-        .w_full()
-        .h_full()
-        .padding(28.0)
-        .gap(22.0)
-        .fill(PAPER)
-        .child(header)
-        .child(title)
-        .child(workspace);
-    if !wide {
-        root = root.child(compact_inspector(s));
-    }
-    let composer = if s.replay.is_some() {
-        replay_controls(s)
-    } else {
-        composer
-    };
-    root.child(composer).child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .child(
-                label(
-                    format!(
-                        "{}  ·  {}{}",
-                        s.status,
-                        s.organizer_status,
-                        if s.gallery.status.is_empty() {
-                            String::new()
-                        } else {
-                            format!("  ·  {}", s.gallery.status)
-                        }
-                    ),
-                    11.0,
-                    MUTED,
-                )
-                .grow(1.0),
-            )
-            .child(if s.gallery.worker.is_some() {
-                button("Retry art", "retry-art", |s| {
-                    if s.replay.is_none() {
-                        s.gallery.compose()
-                    }
-                })
-            } else {
-                el()
-            })
-            .child(if s.journal.is_some() && !s.archive_only {
-                button(
-                    if s.replay.is_some() {
-                        "Back to live"
-                    } else {
-                        "Replay"
-                    },
-                    "replay",
-                    State::toggle_replay,
-                )
-            } else {
-                el()
-            })
-            .child(
-                if s.replay.is_none()
-                    && s.journal.as_ref().is_some_and(|j| {
-                        j.projection.audio.iter().any(|a| {
-                            !j.projection
-                                .transcripts
-                                .iter()
-                                .any(|(id, _, _)| id == &a.id)
-                        })
-                    })
-                {
-                    button(
-                        "Retry transcript",
-                        "retry-transcript",
-                        State::retry_transcript,
-                    )
-                } else {
-                    el()
-                },
-            )
-            .child(if s.replay.is_none() {
-                button("Retry save", "save", State::save)
-            } else {
-                el()
-            }),
-    )
-}
-fn inspector(s: &State) -> El {
-    let mut panel = col()
-        .key("inspector")
-        .on_scroll_offset({
-            let offset = s.inspector_scroll.clone();
-            move |p| {
-                offset.set(p.offset);
-            }
-        })
-        .w(230.0)
-        .h_full()
-        .gap(16.0)
-        .child(label("IN THE MARGIN", 10.0, MUTED))
-        .child(label("Follow the thought.", 22.0, INK));
-    if let Some(t) = s
-        .projection
-        .session
-        .thoughts
-        .iter()
-        .chain(s.projection.session.retired.iter().map(|r| &r.thought))
-        .find(|t| Some(t.id) == s.selected)
-    {
-        panel = panel
-            .child(label("CONCEPT", 10.0, color(t.role)))
-            .child(
-                label(
-                    t.concept.as_deref().unwrap_or("Concept not yet distilled"),
-                    22.0,
-                    INK,
-                )
-                .key("selected-concept")
-                .selectable(true),
-            )
-            .child(label(
-                format!("ORIGINAL WORDS · {:02}", t.id),
-                10.0,
-                color(t.role),
-            ))
-            .child(
-                label(t.text.clone(), 18.0, INK)
-                    .key("selected-original")
-                    .wrap_anywhere()
-                    .selectable(true),
-            )
-            .child(label(s.projection.session.placement_path(t), 12.0, MUTED))
-            .child(
-                if s.read_only
-                    || s.projection
-                        .session
-                        .retired
-                        .iter()
-                        .any(|r| r.thought.id == t.id)
-                {
-                    el()
-                } else {
-                    button("Move to next branch", "move", State::move_selected)
-                },
-            )
-            .child(
-                if s.read_only
-                    || s.projection
-                        .session
-                        .retired
-                        .iter()
-                        .any(|r| r.thought.id == t.id)
-                {
-                    el()
-                } else {
-                    button("Remove thought", "remove", State::remove_selected)
-                },
-            );
-    } else {
-        panel = panel.child(label(
-            "Select a thought to inspect its original words or change where it belongs.",
-            14.0,
-            MUTED,
-        ));
-    }
-    if let Some(retired) = s
-        .projection
-        .session
-        .retired
-        .iter()
-        .find(|r| Some(r.thought.id) == s.selected)
-    {
-        panel = panel
-            .child(label("PRIOR CONCEPT", 10.0, MUTED))
-            .child(label(retired.reason.clone(), 14.0, INK));
-        for id in &retired.replaced_by {
-            let id = *id;
-            panel = panel.child(button(
-                &format!("Follow replacement {id}"),
-                &format!("replacement-{id}"),
-                move |s| s.selected = Some(id),
-            ));
-        }
-    } else if !s.read_only
-        && s.projection
-            .session
-            .thoughts
-            .iter()
-            .any(|t| Some(t.id) == s.selected && t.pinned)
-    {
-        panel = panel.child(button("Allow AI to revise", "unpin", State::unpin_selected));
-    }
-    if !s.projection.session.retired.is_empty() {
-        panel = panel.child(label("HOW THE MAP EVOLVED", 10.0, MUTED));
-        for retired in s.projection.session.retired.iter().rev() {
-            let id = retired.thought.id;
-            panel = panel.child(button(
-                &retired
-                    .thought
-                    .concept
-                    .clone()
-                    .unwrap_or_else(|| format!("Prior thought {id}")),
-                &format!("retired-{id}"),
-                move |s| s.selected = Some(id),
-            ));
-        }
-    }
-    let selected_theme = s
-        .projection
-        .session
-        .thoughts
-        .iter()
-        .chain(s.projection.session.retired.iter().map(|r| &r.thought))
-        .find(|t| Some(t.id) == s.selected)
-        .and_then(|t| t.category.as_ref())
-        .and_then(|id| {
-            s.projection
-                .session
-                .category_path(Some(id))
-                .first()
-                .map(|c| format!("theme-{}", c.id))
-        });
-    if s.art_style != Style::Off
-        && let Some(art) = s.gallery.layers.iter().rev().find(|l| {
-            l.retired.is_none()
-                && if s.gallery.mural_layout {
-                    l.mural.is_some() && l.key == generated_art::CENTRAL_KEY
-                } else {
-                    selected_theme.as_ref().is_none_or(|key| &l.key == key)
-                }
-        })
-    {
-        panel = panel.child(label("VISUAL THREAD", 10.0, MUTED)).child(
-            el().key("art-detail").pixels(art.image.pixels()).size(
-                230.0,
-                if s.gallery.mural_layout {
-                    230.0 * 2.0 / 3.0
-                } else {
-                    230.0
-                },
-            ),
-        );
-    }
-    if let Some(i) = &s.projection.session.interpretation {
-        panel = panel.child(label("POSSIBLE CONNECTIONS", 10.0, MUTED));
-        for relation in &i.relationships {
-            let from = relation.from;
-            let to = relation.to;
-            panel = panel
-                .child(label(
-                    format!("{from:02} → {to:02}  {}", relation.label),
-                    12.0,
-                    GREEN,
-                ))
-                .child(
-                    row()
-                        .gap(2.0)
-                        .child(button("Source", &format!("source-{from}-{to}"), move |s| {
-                            s.selected = Some(from)
-                        }))
-                        .child(button("Target", &format!("target-{from}-{to}"), move |s| {
-                            s.selected = Some(to)
-                        })),
-                );
-        }
-    }
-    panel
-        .child(el().grow(1.0))
-        .child(label("An open reading", 15.0, GREEN))
-        .child(label(
-            "Follow a colored branch from the central idea to your own words.",
-            12.0,
-            MUTED,
-        ))
-        .child(label(
-            if s.projection.session.categories.is_empty() {
-                "Local rules suggest a starting point. You have the final say."
-            } else {
-                "Themes are suggestions. Move a thought to pin its place."
-            },
-            12.0,
-            MUTED,
-        ))
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-}
-fn compact_inspector(s: &State) -> El {
-    if s.projection
-        .session
-        .retired
-        .iter()
-        .any(|r| Some(r.thought.id) == s.selected)
-    {
-        return inspector(s).max_h(240.0);
-    }
-    let mut r = row().gap(10.0).center_y();
-    if let Some(retired) = s.projection.session.retired.last() {
-        let id = retired.thought.id;
-        r = r.child(button("Prior concepts", "concept-history", move |s| {
-            s.selected = Some(id)
-        }));
-    }
-    if let Some(t) = s
-        .projection
-        .session
-        .thoughts
-        .iter()
-        .chain(s.projection.session.retired.iter().map(|r| &r.thought))
-        .find(|t| Some(t.id) == s.selected)
-    {
-        r = r
-            .child(
-                label(
-                    format!(
-                        "Selected {:02} · {}",
-                        t.id,
-                        s.projection.session.placement_path(t)
-                    ),
-                    11.0,
-                    MUTED,
-                )
-                .grow(1.0),
-            )
-            .child(button("Move lens", "move", State::move_selected))
-            .child(button("Remove", "remove", State::remove_selected));
-    } else {
-        r = r.child(label(
-            "Select a branch to inspect its full thought or change its home.",
-            11.0,
-            MUTED,
-        ));
-    }
-    if let Some(t) = s
-        .projection
-        .session
-        .thoughts
-        .iter()
-        .chain(s.projection.session.retired.iter().map(|r| &r.thought))
-        .find(|t| Some(t.id) == s.selected)
-    {
-        col()
-            .gap(6.0)
-            .child(r)
-            .child(
-                label(
-                    t.concept.as_deref().unwrap_or("Concept not yet distilled"),
-                    15.0,
-                    INK,
-                )
-                .key("selected-concept")
-                .selectable(true),
-            )
-            .child(
-                label(t.text.clone(), 13.0, INK)
-                    .key("selected-original")
-                    .wrap_anywhere()
-                    .selectable(true)
-                    .max_h(64.0)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    }),
-            )
-    } else {
-        r
-    }
-}
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if s.replay.is_some() && s.pixel_replay {
-        workspace::video(s, cx)
-    } else if !s.modern_ui {
-        legacy_view(s, cx)
-    } else {
-        workspace::view(s, cx)
-    }
+    workspace::view(s, cx)
 }
 pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let reading = s.room.open || s.reading_artifact().is_some() || s.making();
-    if s.modern_ui && s.replay.is_none() && !s.story && !reading {
+    if s.replay.is_none() && !s.story && !reading {
         match event.key {
             Key::Command('+') | Key::Command('=') => {
                 s.zoom_center(1.2);
@@ -4430,19 +2598,11 @@ pub fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             if s.reading_artifact().is_some() {
-                // The dock stays under an artifact, so a recording may be under way.
-                if s.voice_state == VoiceState::Recording {
-                    s.voice_command(VoiceCommand::Cancel);
-                } else {
-                    s.artifact_back();
-                }
+                s.artifact_back();
                 return true;
             }
             if s.replay.is_some() {
                 return true;
-            }
-            if s.voice_state == VoiceState::Recording {
-                s.voice_command(VoiceCommand::Cancel);
             }
             s.selected = None;
             true
@@ -4469,15 +2629,13 @@ fn file_name(path: &std::path::Path) -> String {
 }
 pub fn setup(s: &mut State, wake: rune::Waker) {
     s.wake = Some(wake.clone());
-    s.image_cache = rune::ImageCache::new(wake.clone());
-    if s.replay.is_some() {
-        s.replay_images.clear();
-        if let Err(error) = s.prepare_replay() {
-            s.status = format!("Cannot replay exactly: {error}");
-            s.replay = None;
-            s.read_only = true;
-            return;
-        }
+    if s.replay.is_some()
+        && let Err(error) = s.prepare_replay()
+    {
+        s.status = format!("Cannot replay exactly: {error}");
+        s.replay = None;
+        s.read_only = true;
+        return;
     }
     if let Some(j) = &s.journal {
         let at = s.replay.as_ref().map_or(j.now_ms(), |r| r.at_ms);
@@ -4496,14 +2654,6 @@ pub fn setup(s: &mut State, wake: rune::Waker) {
         return;
     }
     s.recover_transcripts();
-    let voice_wake = wake.clone();
-    let audio_root = s
-        .journal
-        .as_ref()
-        .map(|j| j.root.join("recordings"))
-        .unwrap_or_else(|| tacit::timeline::root_for(&storage::default_path()).join("recordings"));
-    s.voice_worker = Some(voice::Worker::start(audio_root, move || voice_wake()));
-    s.voice_command(VoiceCommand::Check);
     // Text, documents, audio and video are read on this machine, so files can be dropped
     // with no model at all. Images and long files then say that they need one.
     let files = |s: &mut State, config: Option<tacit::organizer::CloudConfig>| {
@@ -4527,18 +2677,9 @@ pub fn setup(s: &mut State, wake: rune::Waker) {
         files(s, None);
         return;
     }
-    let cloud = if backend == "ollama" {
-        Ok(None)
-    } else {
-        tacit::organizer::CloudConfig::from_env()
-    };
-    match cloud {
+    match tacit::organizer::CloudConfig::from_env() {
         Ok(Some(config)) => {
             s.organizer_status = AGENT_IDLE.into();
-            if std::env::var("TACIT_IMAGE_ART").as_deref() != Ok("off") {
-                s.gallery.worker = Some(generated_art::Worker::start(config.clone(), wake.clone()));
-                s.gallery.status = "Art · ready to compose a mural".into();
-            }
             let recording_wake = wake.clone();
             s.recording_worker = Some(tacit::recording::Worker::start(config.clone(), move || {
                 recording_wake()
@@ -4550,47 +2691,15 @@ pub fn setup(s: &mut State, wake: rune::Waker) {
                 move || builder_wake(),
             ));
             s.agent = Some(tacit::agent::Worker::start(config, move || wake()));
-            return;
         }
         Err(error) => {
             s.organizer_status = error;
             files(s, None);
-            return;
         }
         Ok(None) => files(s, None),
     }
-    if let Ok(model) = std::env::var("TACIT_MODEL")
-        && !model.trim().is_empty()
-    {
-        s.organizer_status = format!("Local model: {model}");
-        s.worker = Some(tacit::organizer::Worker::start(model, move || wake()));
-    }
 }
 pub fn poll(s: &mut State, frame_now: f64, tx: &mut Tx) -> bool {
-    let mut export_changed = false;
-    if let Some(receiver) = &s.video_export {
-        match receiver.try_recv() {
-            Ok(result) => {
-                match result {
-                    Ok(path) => {
-                        s.status = format!("Video saved: {}", path.display());
-                        s.saved_video = Some(path);
-                    }
-                    Err(error) => s.status = format!("Video export failed: {error}"),
-                }
-                s.video_export = None;
-                export_changed = true;
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                s.status = "Video export stopped unexpectedly".into();
-                s.video_export = None;
-                export_changed = true;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                tx.wake_after(std::time::Duration::from_millis(100))
-            }
-        }
-    }
     if s.replay.is_some() {
         let replay = s.replay.as_mut().unwrap();
         if replay.playing {
@@ -4704,34 +2813,23 @@ pub fn poll(s: &mut State, frame_now: f64, tx: &mut Tx) -> bool {
         } else if let Some((_, p)) = s.replay_audio.take() {
             p.pause();
         }
-        return changed || playing || export_changed;
+        return changed || playing;
     }
     let now = s
         .journal
         .as_ref()
         .map_or(frame_now, |j| j.now_ms() as f64 / 1000.0);
-    let mut changed = poll_live(s, now, tx);
-    while s.steps.front().is_some_and(|step| step.0 <= frame_now) {
-        s.projection.session = s.steps.pop_front().expect("a step is due").1;
-        changed = true;
-    }
-    // The compositor commits the final layout and original pixels together. Polling
-    // before layout must not serialize and sync a second presentation for that frame.
-    if !s.capturing_pixels() {
-        s.record_presentation("scene changed");
-    }
-    changed || export_changed
+    let changed = poll_live(s, now, tx);
+    s.record_presentation("scene changed");
+    changed
 }
 fn poll_live(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let art_deadline = if s.gallery.mural_layout {
+    let art_deadline = if s.mural_layout {
         None
     } else {
         s.art.update(&s.projection.session, now)
     };
-    let image_changed = s
-        .gallery
-        .update(&s.projection.session, s.art_style, s.busy, now, tx);
-    let mut changed = image_changed || s.art_active || art_deadline.is_some();
+    let mut changed = s.art_active || art_deadline.is_some();
     s.art_active = art_deadline.is_some();
     if s.art_style != Style::Off
         && !s.story
@@ -4739,46 +2837,15 @@ fn poll_live(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     {
         tx.wake_after(std::time::Duration::from_secs_f64(delay));
     }
-    while let Some(event) = s
-        .voice_worker
-        .as_ref()
-        .and_then(|w| w.receive.try_recv().ok())
-    {
-        // Words on their way are not a pause, even before they land as a thought.
-        if matches!(
-            event,
-            VoiceEvent::Partial { .. } | VoiceEvent::Segment { .. }
-        ) {
-            s.pace.speaking(now);
-        }
-        s.receive_voice(event, now);
-        changed = true;
-    }
-    if s.voice_state == VoiceState::Recording {
-        let elapsed = (now - s.voice_started).max(0.0) as u64;
-        if elapsed != s.voice_seconds {
-            s.voice_seconds = elapsed;
-            changed = true;
-        }
-        tx.wake_after(std::time::Duration::from_millis(500));
-    }
     if s.previewed_draft != s.draft.text {
         s.previewed_draft.clone_from(&s.draft.text);
         s.pace.speaking(now);
-        if !s.modern_ui && !s.draft.text.trim().is_empty() {
-            tx.scroll_into_view("draft-preview");
-        }
         changed = true;
     }
     if s.revealed_selection != s.selected {
         s.revealed_selection = s.selected;
-        if s.modern_ui && s.selected.is_some() {
+        if s.selected.is_some() {
             tx.scroll_to_instant("transcript-scroll", 0.0, 0.0);
-        }
-        if !s.modern_ui
-            && let Some(id) = s.selected
-        {
-            tx.scroll_into_view(format!("thought-{id}"));
         }
         changed = true;
     }
@@ -4822,8 +2889,6 @@ fn poll_live(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= if s.agent.is_some() {
         attend(s, now, tx)
-    } else if s.worker.is_some() {
-        organize_locally(s, now, tx)
     } else {
         std::mem::take(&mut s.busy)
     };
@@ -4942,7 +3007,7 @@ fn attend(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 /// The agent's status line when it has nothing to report.
-const AGENT_IDLE: &str = "Map agent · files each thought, steps back in the pauses";
+const AGENT_IDLE: &str = "Map agent · files each thought, then steps back to tidy";
 /// What a turn's edits did to the map as it stood in `before`, for the status line.
 fn report(
     before: &Session,
@@ -4983,57 +3048,6 @@ fn report(
     }
     said[..1].make_ascii_uppercase();
     said
-}
-/// The local model's side of a frame: one pass over the whole map after each change.
-fn organize_locally(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
-    while let Some(response) = s.worker.as_ref().and_then(|w| w.receive.try_recv().ok()) {
-        if response.revision != s.revision {
-            continue;
-        }
-        s.busy = false;
-        match response.result.and_then(|interpretation| {
-            s.dispatch_session(SessionEvent::Organized {
-                interpretation,
-                pass: "fast".into(),
-            })
-        }) {
-            Ok(()) => {
-                s.organizer_status = "Organized by local model · suggestions".into();
-                s.settled_at = now;
-                s.save();
-            }
-            Err(e) => s.organizer_status = format!("{e} · keeping local organization"),
-        }
-        changed = true;
-    }
-    if s.observed != s.revision {
-        s.observed = s.revision;
-        s.due = now + 0.18;
-        s.busy = false;
-    }
-    if s.requested != Some(s.revision) && !s.projection.session.thoughts.is_empty() {
-        if now >= s.due {
-            let request = tacit::organizer::Request {
-                revision: s.revision,
-                session: s.projection.session.clone(),
-            };
-            if s.worker
-                .as_ref()
-                .is_some_and(|w| w.send.send(request).is_ok())
-            {
-                s.organizer_status = "Finding a home for your thoughts…".into();
-                s.busy = true;
-            } else {
-                s.organizer_status = "Organizer stopped · local rules remain available".into();
-            }
-            s.requested = Some(s.revision);
-            changed = true;
-        } else {
-            tx.wake_after(std::time::Duration::from_secs_f64((s.due - now).max(0.01)));
-        }
-    }
-    changed
 }
 
 #[cfg(test)]
@@ -5081,142 +3095,6 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(1.0);
     }
-    #[test]
-    fn live_speech_is_incremental_idempotent_and_direction_safe() {
-        let mut s = State::empty();
-        let id = "recording-live".to_owned();
-        s.receive_voice(
-            VoiceEvent::Started {
-                id: id.clone(),
-                started: std::time::Instant::now(),
-            },
-            0.0,
-        );
-        s.receive_voice(
-            VoiceEvent::Partial {
-                id: id.clone(),
-                text: "An unfinished".into(),
-            },
-            0.1,
-        );
-        assert!(s.projection.session.thoughts.is_empty());
-        assert_eq!(s.live_text, "An unfinished");
-        let cue = tacit::timeline::Cue {
-            start_ms: 0,
-            end_ms: 2000,
-            text: "An idea about gardens.".into(),
-        };
-        s.receive_voice(
-            VoiceEvent::Segment {
-                id: id.clone(),
-                segment: 0,
-                cue: cue.clone(),
-            },
-            2.0,
-        );
-        assert_eq!(s.projection.session.thoughts.len(), 1);
-        assert!(s.live_text.is_empty());
-        let snapshot = serde_json::to_value(&s.projection.session).unwrap();
-        s.receive_voice(
-            VoiceEvent::Segment {
-                id: id.clone(),
-                segment: 0,
-                cue: cue.clone(),
-            },
-            2.1,
-        );
-        assert_eq!(
-            serde_json::to_value(&s.projection.session).unwrap(),
-            snapshot
-        );
-        // Provenance survives removal, so reconnection cannot resurrect the source.
-        s.projection.session.thoughts.clear();
-        s.receive_voice(
-            VoiceEvent::Segment {
-                id,
-                segment: 0,
-                cue: cue.clone(),
-            },
-            2.2,
-        );
-        assert!(s.projection.session.thoughts.is_empty());
-        s.direction_mode = true;
-        s.receive_voice(
-            VoiceEvent::Started {
-                id: "recording-direct".into(),
-                started: std::time::Instant::now(),
-            },
-            3.0,
-        );
-        s.receive_voice(
-            VoiceEvent::Segment {
-                id: "recording-direct".into(),
-                segment: 0,
-                cue,
-            },
-            4.0,
-        );
-        assert!(s.projection.session.thoughts.is_empty());
-        assert!(!s.directing());
-    }
-
-    fn mural_fixture() -> tacit::artist::Mural {
-        tacit::artist::Mural {
-            identity: "fixture-session".into(),
-            content: "fixture-content".into(),
-            render_policy: "fixture-policy".into(),
-            direction: tacit::artist::Direction {
-                story: "A team struggles to decide who owns a decision".into(),
-                connections: vec![tacit::artist::VisualConnection {
-                    thought_ids: vec![2],
-                    depiction: "Colleagues hesitate over an unclaimed work item".into(),
-                }],
-                scene: "Colleagues pause over an unclaimed decision in a modern workspace".into(),
-                anchors: vec!["The shared project display".into()],
-                change: "Show the unresolved handoff, keeping the decision visibly pending".into(),
-            },
-            evidence: "fixture-evidence".into(),
-            artist_model: tacit::artist::MODEL.into(),
-            image_model: generated_art::MODEL.into(),
-            parent: Some("previous-scene".into()),
-        }
-    }
-    #[test]
-    fn mural_has_an_unobstructed_center_and_legacy_replay_keeps_its_title_cloud() {
-        for (size, mural) in [(1680.0, 1000.0), (820.0, 640.0)]
-            .into_iter()
-            .flat_map(|size| [(size, true), (size, false)])
-        {
-            let mut rt = runtime(size);
-            rt.state = State::hierarchy_demo();
-            rt.state.gallery.mural_layout = mural;
-            let image = rt.state.image_cache.rgba(1, 1, vec![100, 160, 200, 255]);
-            image.wait().unwrap();
-            rt.state.gallery.layers.push(generated_art::Layer {
-                mural: mural.then(mural_fixture),
-                encoded: None,
-                key: generated_art::CENTRAL_KEY.into(),
-                fingerprint: "fixture".into(),
-                slot: 0,
-                image,
-                born: -10.0,
-                retired: None,
-            });
-            rt.frame(1.0);
-            let art = rt.find("generated-map-synthesis-fixture").unwrap();
-            let title = rt.find("central-idea").unwrap();
-            assert!((art.0 - title.0).abs() < 1.0);
-            if mural {
-                assert!(title.1 < art.1 - 60.0);
-                assert!(rt.find("synthesis-title-mask").is_none());
-                assert!(rt.find("theme-art-0").is_none());
-            } else {
-                assert!((art.1 - title.1).abs() < 1.0);
-                assert!(rt.find("synthesis-title-mask").is_some());
-            }
-            assert!(rt.find("thought-1").is_some());
-        }
-    }
 
     #[test]
     fn nested_groups_render_once_and_keep_their_parent_order() {
@@ -5255,22 +3133,20 @@ mod tests {
         }
     }
     #[test]
-    fn direction_speech_never_becomes_a_thought_and_keeps_the_brainstorm_draft() {
+    fn a_direction_never_becomes_a_thought_and_keeps_the_brainstorm_draft() {
         let mut s = State::empty();
         s.direction_mode = true;
         s.draft = TextEdit::new("An unfinished idea");
-        s.receive_voice(VoiceEvent::Transcript("Put decisions first".into()), 1.0);
+        s.direction_draft = TextEdit::new("Put decisions first");
+        s.submit_direction();
         assert!(s.projection.session.thoughts.is_empty());
         assert_eq!(s.draft.text, "An unfinished idea");
         assert_eq!(s.direction_draft.text, "Put decisions first");
         // No provider: retain instruction, never fall back to capture.
         assert!(!s.directing() && s.queued_direction.is_none());
-        s.voice_state = VoiceState::Recording;
-        s.toggle_direction();
-        assert!(s.direction_mode);
     }
     #[test]
-    fn spoken_guidance_resumes_once_after_splitting_and_refines_the_latest_map() {
+    fn guidance_resumes_once_after_splitting_and_refines_the_latest_map() {
         use std::sync::mpsc;
         let mut s = State::empty();
         let recording = "Hosting costs doubled. We could remove unused replicas.";
@@ -5285,7 +3161,8 @@ mod tests {
         let (_placing, _stewarding, mut requests, answer) = lanes(&mut s);
         s.direction_mode = true;
         let instruction = "Could you separate hiring from infrastructure costs?";
-        s.receive_voice(VoiceEvent::Transcript(instruction.into()), 1.0);
+        s.direction_draft = TextEdit::new(instruction);
+        s.submit_direction();
         assert_eq!(s.queued_direction.as_deref(), Some(instruction));
         assert_eq!(s.direction_draft.text, instruction);
         assert_eq!(s.projection.session.thoughts.len(), 2);
@@ -5462,78 +3339,7 @@ mod tests {
         s.undo();
         assert_eq!(s.projection.session, agents);
     }
-    #[test]
-    fn final_transcript_only_adds_missing_live_windows() {
-        let mut s = State::empty();
-        s.active_recording = Some("live".into());
-        s.projection.audio.push(tacit::timeline::Audio {
-            id: "live".into(),
-            asset: "audio.wav".into(),
-            start_ms: 0,
-            duration_ms: 2000,
-            sample_rate: 16000,
-            samples: 32000,
-        });
-        let first = tacit::timeline::Cue {
-            start_ms: 0,
-            end_ms: 1000,
-            text: "Plant gardens.".into(),
-        };
-        let second = tacit::timeline::Cue {
-            start_ms: 1000,
-            end_ms: 2000,
-            text: "Fund libraries.".into(),
-        };
-        s.receive_speech_segment("live", 0, first.clone());
-        let finish = || VoiceEvent::TimedTranscript {
-            id: "live".into(),
-            text: "Plant gardens. Fund libraries.".into(),
-            cues: vec![first.clone(), second.clone()],
-        };
-        s.receive_voice(finish(), 2.0);
-        assert_eq!(s.projection.session.thoughts.len(), 2);
-        assert_eq!(s.projection.transcripts.len(), 1);
-        assert_eq!(s.projection.speech_segments["live"].len(), 2);
-        s.receive_voice(finish(), 2.1);
-        assert_eq!(s.projection.session.thoughts.len(), 2);
-        assert_eq!(s.projection.transcripts.len(), 1);
-    }
 
-    #[test]
-    fn recorded_direction_intent_survives_mode_changes_and_is_not_transcript_linked() {
-        let mut s = State::empty();
-        s.projection.audio.push(tacit::timeline::Audio {
-            id: "instruction".into(),
-            asset: "audio.wav".into(),
-            start_ms: 0,
-            duration_ms: 1000,
-            sample_rate: 16000,
-            samples: 16000,
-        });
-        s.projection
-            .apply(&tacit::timeline::Event::RecordingDirected {
-                id: "instruction".into(),
-            })
-            .unwrap();
-        s.direction_mode = false;
-        s.receive_voice(
-            VoiceEvent::TimedTranscript {
-                id: "instruction".into(),
-                text: "Rename the map".into(),
-                cues: vec![tacit::timeline::Cue {
-                    start_ms: 0,
-                    end_ms: 1000,
-                    text: "Rename the map".into(),
-                }],
-            },
-            1.0,
-        );
-        assert!(s.projection.session.thoughts.is_empty());
-        assert!(s.projection.transcript_links.is_empty());
-        assert_eq!(s.projection.transcripts.len(), 1);
-        assert!(s.direction_mode);
-        assert_eq!(s.direction_draft.text, "Rename the map");
-    }
     #[test]
     fn guidance_is_journaled_replayable_undoable_and_lands_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -5586,10 +3392,6 @@ mod tests {
         assert_eq!(state.draft.text, "Unfinished draft");
         assert_eq!(state.projection.session.thoughts.len(), 1);
         assert_eq!(state.projection.session.thoughts[0].text, "First thought");
-        state.voice_state = VoiceState::Recording;
-        state.switch_session(other.path.clone());
-        assert_eq!(state.path.as_ref(), Some(&base));
-        state.voice_state = VoiceState::Ready;
         let _lock = storage::lock(&other.path).unwrap();
         state.switch_session(other.path);
         assert_eq!(state.path.as_ref(), Some(&base));
@@ -5670,74 +3472,6 @@ mod tests {
         );
     }
     #[test]
-    fn regenerated_art_with_the_same_prompt_retains_each_actual_image() {
-        use base64::Engine as _;
-        for key in ["theme-one", generated_art::CENTRAL_KEY] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut state = State::empty();
-            state.journal = Some(
-                tacit::timeline::Journal::open(
-                    &dir.path().join("session.json"),
-                    Session::default(),
-                )
-                .unwrap(),
-            );
-            let mut assets = Vec::new();
-            for encoded in [
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/5ncLrgAAAABJRU5ErkJggg==",
-            ] {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(encoded)
-                    .unwrap();
-                let image = state.image_cache.load(bytes.clone());
-                image.wait().unwrap();
-                state.gallery.layers = vec![generated_art::Layer {
-                    mural: (key == generated_art::CENTRAL_KEY).then(mural_fixture),
-                    key: key.into(),
-                    fingerprint: "same-prompt".into(),
-                    slot: 0,
-                    image,
-                    encoded: Some(std::sync::Arc::new(bytes.clone())),
-                    born: 0.0,
-                    retired: None,
-                }];
-                state.record_presentation("art arrived");
-                assert!(!state.read_only);
-                let j = state.journal.as_ref().unwrap();
-                assert_eq!(j.projection.scene().artwork[0].key, key);
-                assert_eq!(
-                    j.projection.artwork.last().unwrap().scope
-                        == tacit::timeline::ArtworkScope::Map,
-                    key == generated_art::CENTRAL_KEY
-                );
-                let asset = j.projection.scene().artwork[0].asset.clone();
-                assert_eq!(std::fs::read(j.asset(&asset).unwrap()).unwrap(), bytes);
-                assets.push(asset);
-            }
-            let saved = state.journal.as_ref().unwrap().projection.scene();
-            state.gallery.layers.clear();
-            state.restore_scene(saved, 10.0);
-            if key == generated_art::CENTRAL_KEY {
-                let layer = &state.gallery.layers[0];
-                assert_eq!(layer.mural, Some(mural_fixture()));
-                assert!(layer.encoded.is_some());
-                let reopened =
-                    tacit::timeline::Journal::read(&state.journal.as_ref().unwrap().root).unwrap();
-                assert_eq!(
-                    reopened.projection.scene().artwork[0].mural,
-                    Some(mural_fixture())
-                );
-                assert_eq!(
-                    reopened.projection.artwork.last().unwrap().mural,
-                    Some(mural_fixture())
-                );
-            }
-            assert_ne!(assets[0], assets[1]);
-            state.journal.as_ref().unwrap().validate_assets().unwrap();
-        }
-    }
-    #[test]
     fn replay_uses_saved_projection_and_cannot_edit_live_history() {
         let dir = tempfile::tempdir().unwrap();
         let mut rt = runtime((1280.0, 860.0));
@@ -5769,287 +3503,6 @@ mod tests {
         assert!(!rt.state.read_only);
         assert_eq!(rt.state.projection.session, expected);
         assert_eq!(rt.state.art_style, Style::Ink);
-    }
-    fn video_runtime(dir: &std::path::Path, size: (f32, f32)) -> Runtime<State> {
-        let mut rt = runtime(size);
-        rt.state.session_name = "Make room for meaningful work".into();
-        rt.state.journal = Some(
-            tacit::timeline::Journal::open(
-                &dir.join("session.json"),
-                rt.state.projection.session.clone(),
-            )
-            .unwrap(),
-        );
-        rt.state
-            .record_pixels((2, 2), 1.0, &[255, 0, 0, 255].repeat(4))
-            .unwrap();
-        let journal = rt.state.journal.as_mut().unwrap();
-        let asset = journal
-            .import_bytes(
-                &tacit::video_archive::png_bytes(2, 2, &[0, 0, 255, 255].repeat(4)).unwrap(),
-                "png",
-            )
-            .unwrap();
-        let frame = tacit::timeline::PixelFrame {
-            asset,
-            width: 2,
-            height: 2,
-            scale: 1.0,
-            content_hash: tacit::timeline::content_hash(&journal.projection.session).unwrap(),
-        };
-        journal
-            .present_pixels(journal.now_ms() + 20_000, journal.projection.scene(), frame)
-            .unwrap();
-        rt.state.projection = journal.projection.clone();
-        rt.invalidate();
-        rt.frame(1.0);
-        rt
-    }
-    #[test]
-    fn video_actions_play_original_frames_and_restore_live_at_both_sizes() {
-        for size in [(820.0, 640.0), (1280.0, 860.0)] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut rt = video_runtime(dir.path(), size);
-            let expected = rt.state.projection.session.clone();
-            for key in ["replay", "export-video"] {
-                let rect = rt
-                    .elements()
-                    .iter()
-                    .find(|e| e.key.as_deref() == Some(key))
-                    .map(|e| e.rect)
-                    .unwrap();
-                assert!(
-                    rect[0] >= 0.0
-                        && rect[1] >= 0.0
-                        && rect[0] + rect[2] <= size.0 + 1.0
-                        && rect[1] + rect[3] <= size.1 + 1.0,
-                    "{key} must remain visible at {size:?}: {rect:?}"
-                );
-            }
-            click(&mut rt, "replay");
-            rt.frame(1.0); // Playback projection runs on the frame after the action.
-            assert!(rt.state.pixel_replay);
-            assert!(rt.state.replay.as_ref().unwrap().playing);
-            let first_asset = rt.state.pixel_image.as_ref().unwrap().0.clone();
-            assert!(!rt.state.capturing_pixels());
-            click(&mut rt, "replay-play");
-            assert!(!rt.state.replay.as_ref().unwrap().playing);
-            click(&mut rt, "replay-forward");
-            click(&mut rt, "replay-forward");
-            rt.frame(1.0);
-            assert_ne!(rt.state.pixel_image.as_ref().unwrap().0, first_asset);
-            click(&mut rt, "replay-back");
-            rt.frame(1.0);
-            assert_eq!(rt.state.pixel_image.as_ref().unwrap().0, first_asset);
-            click(&mut rt, "replay-renderer");
-            assert!(!rt.state.pixel_replay);
-            click(&mut rt, "replay-renderer");
-            assert!(rt.state.pixel_replay);
-            click(&mut rt, "back-live");
-            assert!(rt.state.replay.is_none());
-            assert!(rt.state.capturing_pixels());
-            assert_eq!(rt.state.projection.session, expected);
-        }
-    }
-    #[test]
-    fn save_video_dialog_can_cancel_and_reject_existing_files_without_stopping_capture() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut rt = video_runtime(dir.path(), (820.0, 640.0));
-        click(&mut rt, "export-video");
-        let (kind, options) = rt.file_dialog().unwrap();
-        assert_eq!(kind, rune::FileDialogKind::Save);
-        assert!(
-            options
-                .file_name
-                .as_ref()
-                .unwrap()
-                .starts_with("Make room for meaningful work-")
-        );
-        assert!(!rt.state.can_switch_session());
-        rt.resolve_file_dialog(None).unwrap();
-        rt.frame(1.0);
-        assert!(rt.state.capturing_pixels());
-        assert!(rt.state.replay.is_none());
-        assert!(!rt.state.video_busy());
-        let existing = dir.path().join("keep.mkv");
-        std::fs::write(&existing, b"keep this file").unwrap();
-        click(&mut rt, "export-video");
-        rt.resolve_file_dialog(Some(existing.clone())).unwrap();
-        rt.frame(1.0);
-        assert_eq!(std::fs::read(existing).unwrap(), b"keep this file");
-        assert!(rt.state.status.contains("already exists"));
-        assert!(rt.state.capturing_pixels());
-        assert!(!rt.state.video_busy());
-    }
-    #[test]
-    fn save_video_from_live_exports_to_chosen_path_and_can_return_to_voice() {
-        if std::process::Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_err()
-        {
-            eprintln!("ffmpeg unavailable; UI codec integration test skipped");
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let mut rt = video_runtime(dir.path(), (820.0, 640.0));
-        click(&mut rt, "export-video");
-        let destination = dir.path().join("my session video");
-        rt.resolve_file_dialog(Some(destination.clone())).unwrap();
-        rt.frame(1.0);
-        assert!(rt.state.replay.is_some());
-        assert!(!rt.state.capturing_pixels());
-        if rt.state.video_export.is_some() {
-            rt.state.toggle_replay();
-            assert!(
-                rt.state.replay.is_some(),
-                "capture must stay closed during export"
-            );
-        }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while rt.state.video_export.is_some() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            rt.frame(1.0);
-        }
-        assert!(!rt.state.video_busy(), "export timed out");
-        let output = destination.with_extension("mkv");
-        assert_eq!(
-            rt.state.saved_video.as_ref(),
-            Some(&output),
-            "{}",
-            rt.state.status
-        );
-        assert!(std::fs::metadata(&output).unwrap().len() > 0);
-        assert!(rt.find("show-video").is_some());
-        let probe = std::process::Command::new("ffprobe")
-            .args([
-                "-v",
-                "error",
-                "-select_streams",
-                "v",
-                "-show_entries",
-                "stream=codec_name,width,height",
-                "-of",
-                "csv=p=0",
-            ])
-            .arg(&output)
-            .output()
-            .unwrap();
-        assert!(probe.status.success());
-        assert_eq!(String::from_utf8(probe.stdout).unwrap().trim(), "ffv1,2,2");
-        click(&mut rt, "back-live");
-        assert!(rt.state.capturing_pixels());
-        assert!(rt.find("replay").is_some());
-        assert!(rt.find("export-video").is_some());
-    }
-    #[test]
-    fn video_controls_respect_voice_work_and_scene_only_archives() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut rt = video_runtime(dir.path(), (820.0, 640.0));
-        for voice in [
-            VoiceState::Starting,
-            VoiceState::Recording,
-            VoiceState::Finishing,
-            VoiceState::Cancelling,
-        ] {
-            rt.state.voice_state = voice;
-            rt.invalidate();
-            click(&mut rt, "replay");
-            click(&mut rt, "export-video");
-            assert!(rt.state.replay.is_none());
-            assert!(rt.file_dialog().is_none());
-        }
-        rt.state.voice_state = VoiceState::Ready;
-        rt.state.journal = Some(
-            tacit::timeline::Journal::open(
-                &dir.path().join("older-session.json"),
-                rt.state.projection.session.clone(),
-            )
-            .unwrap(),
-        );
-        rt.invalidate();
-        click(&mut rt, "export-video");
-        assert!(rt.file_dialog().is_none());
-        click(&mut rt, "replay");
-        assert!(rt.state.replay.is_some());
-        assert!(!rt.state.pixel_replay);
-        assert!(rt.find("replay-renderer").is_none());
-        // Read-only archives retain export controls whenever original frames exist.
-        let mut rt = video_runtime(&dir.path().join("read-only"), (820.0, 640.0));
-        rt.state.toggle_replay();
-        rt.state.archive_only = true;
-        rt.invalidate();
-        click(&mut rt, "export-video");
-        assert!(rt.file_dialog().is_some());
-        assert!(rt.find("back-live").is_none());
-        rt.resolve_file_dialog(None).unwrap();
-        rt.frame(1.0);
-    }
-    #[test]
-    fn the_session_video_keeps_the_frame_of_the_scene_it_stands_in_for() {
-        let place = |rt: &Runtime<State>, key: &str| {
-            rt.elements()
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-                .map(|e| e.target)
-                .unwrap_or_else(|| panic!("missing {key}"))
-        };
-        for size in [(820.0, 640.0), (1280.0, 860.0)] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut rt = video_runtime(dir.path(), size);
-            click(&mut rt, "replay");
-            rt.frame(1.0);
-            click(&mut rt, "replay-play");
-            rt.frame(1.0);
-            assert!(rt.state.pixel_replay);
-            assert!(!rt.state.replay.as_ref().unwrap().playing);
-            // Trading the video for the scene moves neither the controls nor the status.
-            let chrome = ["replay-play", "status-bar"];
-            let video = chrome.map(|key| place(&rt, key));
-            click(&mut rt, "replay-renderer");
-            rt.frame(1.0);
-            assert!(!rt.state.pixel_replay);
-            assert_eq!(chrome.map(|key| place(&rt, key)), video, "{size:?}");
-            click(&mut rt, "replay-renderer");
-            rt.frame(1.0);
-            // The sessions arrive over the video the way they do over the map.
-            rt.state.sessions_open = true;
-            rt.invalidate();
-            rt.frame(1.0);
-            rt.frame(1.0);
-            let drawer = place(&rt, "session-drawer");
-            assert!(
-                drawer[0] >= 0.0 && drawer[0] + drawer[2] <= size.0,
-                "{drawer:?}"
-            );
-            assert_eq!(rt.find("sessions-scrim").is_some(), size.0 < 1080.0);
-            click(&mut rt, "sessions-back");
-            assert!(!rt.state.sessions_open);
-            rt.frame(1.0);
-            // A stretch with no captured pixels says so from the middle of the stage.
-            rt.state.pixel_image = None;
-            rt.invalidate();
-            rt.frame(1.0);
-            let gap = place(&rt, "video-gap");
-            let words = rt
-                .elements()
-                .iter()
-                .find(|e| {
-                    e.text.as_deref() == Some("No original pixels were captured at this time.")
-                })
-                .map(|e| e.target)
-                .unwrap();
-            let middle = |r: [f32; 4]| [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0];
-            assert!(
-                (middle(words)[0] - middle(gap)[0]).abs() < 1.0,
-                "{words:?} {gap:?}"
-            );
-            assert!(
-                words[1] > gap[1] && words[1] + words[3] < gap[1] + gap[3],
-                "{words:?} {gap:?}"
-            );
-            assert!(gap[1] + gap[3] <= place(&rt, "replay-play")[1], "{gap:?}");
-        }
     }
     #[test]
     fn a_long_thought_grows_the_composer_and_keeps_send_within_reach() {
@@ -6177,54 +3630,6 @@ mod tests {
         assert_eq!(rt.state.projection.session.thoughts.len(), 6);
         click(&mut rt, "toggle-story");
         assert!(rt.find("story").is_some());
-    }
-    #[test]
-    fn stale_model_results_are_discarded_and_failures_preserve_the_session() {
-        use std::sync::mpsc;
-        let mut state = State::demo();
-        let (request_tx, _requests) = mpsc::channel();
-        let (response_tx, response_rx) = mpsc::channel();
-        state.worker = Some(tacit::organizer::Worker {
-            send: request_tx,
-            receive: response_rx,
-        });
-        state.revision = 2;
-        state.observed = 2;
-        state.requested = Some(2);
-        let before = state.projection.session.clone();
-        let proposal = tacit::model::Interpretation {
-            categories: vec![],
-            title: "Outdated title".into(),
-            narrative: "Outdated interpretation".into(),
-            assignments: before
-                .thoughts
-                .iter()
-                .map(|t| tacit::model::Assignment {
-                    concept: t.concept.clone(),
-                    id: t.id,
-                    category: None,
-                    role: Role::Question,
-                })
-                .collect(),
-            relationships: vec![],
-        };
-        response_tx
-            .send(tacit::organizer::Response {
-                revision: 1,
-                result: Ok(proposal),
-            })
-            .unwrap();
-        assert!(!poll(&mut state, 1.0, &mut Tx::default()));
-        assert_eq!(state.projection.session, before);
-        response_tx
-            .send(tacit::organizer::Response {
-                revision: 2,
-                result: Err("test timeout".into()),
-            })
-            .unwrap();
-        assert!(poll(&mut state, 2.0, &mut Tx::default()));
-        assert_eq!(state.projection.session, before);
-        assert!(state.organizer_status.contains("test timeout"));
     }
     type Asked = tokio::sync::mpsc::UnboundedReceiver<tacit::agent::worker::Request>;
     type Answer = std::sync::mpsc::Sender<tacit::agent::worker::Response>;
@@ -6437,7 +3842,7 @@ mod tests {
         let (mut placing, _stewarding, answer) = agent(&mut s);
         let mut tx = Tx::default();
         let words = "Meetings eat the morning. Budgets are frozen.";
-        s.receive_voice(VoiceEvent::Transcript(words.into()), 0.0);
+        s.hear(words);
         s.pending_recordings.insert(1);
         poll(&mut s, 0.0, &mut tx);
         assert!(placing.try_recv().is_err());
@@ -6668,168 +4073,9 @@ mod tests {
         assert_eq!((back.id, back.category.as_deref()), (2, Some("commute")));
     }
     #[test]
-    fn artwork_is_composed_only_when_someone_asks() {
-        let mut rt = runtime((820.0, 640.0));
-        let title = |rt: &Runtime<State>, key: &str| {
-            rt.elements()
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
-                .and_then(|e| e.label.clone())
-        };
-        // With no way to compose and nothing composed, there is no artwork to offer.
-        for key in ["art-compose", "art-progress", "art-style"] {
-            assert!(rt.find(key).is_none(), "{key}");
-        }
-        let (send, requests) = std::sync::mpsc::channel();
-        let (responses, receive) = std::sync::mpsc::channel();
-        rt.state.gallery.worker = Some(generated_art::Worker { send, receive });
-        rt.invalidate();
-        // Hiding the artwork withdraws whatever was asked, which the worker hears as well.
-        let sent = || requests.try_iter().flatten().next();
-        let failure = |request: &generated_art::Request| generated_art::Response {
-            id: request.id,
-            result: Err("Mural generation failed; check image model, credits and key".into()),
-        };
-        // A conversation composes nothing by itself, however long it is left.
-        rt.frame(1.0);
-        rt.frame(120.0);
-        assert!(sent().is_none());
-        assert_eq!(title(&rt, "art-compose").as_deref(), Some("Create artwork"));
-        assert!(rt.find("art-style").is_none());
-        click(&mut rt, "art-compose");
-        assert!(rt.find("art-progress").is_some() && rt.find("art-compose").is_none());
-        rt.frame(1.0);
-        let request = sent().unwrap();
-        assert!(request.base.is_none());
-        // One ask is one composition, however long it takes.
-        rt.frame(120.0);
-        assert!(sent().is_none());
-        assert!(rt.find("art-progress").is_some());
-        let image = rt.state.image_cache.rgba(1, 1, vec![100, 160, 200, 255]);
-        image.wait().unwrap();
-        responses
-            .send(generated_art::Response {
-                id: request.id,
-                result: Ok(generated_art::Update {
-                    artifact: generated_art::Artifact {
-                        fingerprint: "first-scene".into(),
-                        encoded: Some(std::sync::Arc::new(vec![0])),
-                        mural: tacit::artist::Mural {
-                            identity: request.identity.clone(),
-                            content: request.evidence.content.clone(),
-                            render_policy: request.render_policy.clone(),
-                            artist_model: request.artist_model.clone(),
-                            image_model: request.model.clone(),
-                            parent: None,
-                            ..mural_fixture()
-                        },
-                    },
-                    image: Some(image),
-                }),
-            })
-            .unwrap();
-        rt.frame(1.0);
-        // The scene shows everything said so far, so all that is left is to put it away.
-        for key in ["art-compose", "art-progress"] {
-            assert!(rt.find(key).is_none(), "{key}");
-        }
-        assert_eq!(title(&rt, "art-style").as_deref(), Some("Hide artwork"));
-        click(&mut rt, "thought-input");
-        rt.key(KeyEvent {
-            key: Key::Text("A greenhouse on the roof".into()),
-            mods: Mods::default(),
-        });
-        rt.key(KeyEvent {
-            key: Key::Enter,
-            mods: Mods::default(),
-        });
-        rt.frame(1.0);
-        rt.frame(120.0);
-        // The conversation has moved past the mural, which waits to be asked again.
-        assert!(sent().is_none());
-        assert_eq!(title(&rt, "art-compose").as_deref(), Some("Update artwork"));
-        // Artwork that is out of sight has nothing to bring up to date.
-        click(&mut rt, "art-style");
-        assert_eq!(title(&rt, "art-style").as_deref(), Some("Show artwork"));
-        assert!(rt.find("art-compose").is_none());
-        click(&mut rt, "art-style");
-        click(&mut rt, "art-compose");
-        rt.frame(1.0);
-        let request = sent().unwrap();
-        assert_eq!(request.base.as_ref().unwrap().fingerprint, "first-scene");
-        // A failure keeps the mural, says what happened, and leaves the next move to a person.
-        responses.send(failure(&request)).unwrap();
-        rt.frame(1.0);
-        rt.frame(120.0);
-        assert!(sent().is_none());
-        assert!(rt.find("art-notice").is_some() && rt.find("art-progress").is_none());
-        assert_eq!(title(&rt, "art-compose").as_deref(), Some("Update artwork"));
-        click(&mut rt, "retry-art");
-        assert!(rt.find("art-notice").is_none() && rt.find("art-progress").is_some());
-        rt.frame(1.0);
-        responses.send(failure(&sent().unwrap())).unwrap();
-        rt.frame(1.0);
-        click(&mut rt, "art-dismiss");
-        assert!(rt.find("art-notice").is_none());
-        rt.frame(120.0);
-        assert!(sent().is_none());
-        assert_eq!(rt.state.gallery.layers.len(), 1);
-        // A session that cannot be changed is not offered new artwork either.
-        rt.state.read_only = true;
-        rt.invalidate();
-        rt.frame(1.0);
-        assert!(rt.find("art-compose").is_none() && rt.find("art-style").is_some());
-    }
-    #[test]
-    fn ink_art_toggles_without_changing_the_map() {
-        let mut rt = runtime((820.0, 640.0));
-        let image = rt.state.image_cache.rgba(1, 1, vec![100, 160, 200, 255]);
-        image.wait().unwrap();
-        rt.state.gallery.layers.push(generated_art::Layer {
-            mural: Some(mural_fixture()),
-            encoded: None,
-            key: generated_art::CENTRAL_KEY.into(),
-            fingerprint: "fixture".into(),
-            slot: 0,
-            image,
-            born: -10.0,
-            retired: None,
-        });
-        rt.invalidate();
-        let before = rt.state.projection.session.clone();
-        let ids = rt
-            .state
-            .art
-            .layers
-            .iter()
-            .map(|l| l.serial)
-            .collect::<Vec<_>>();
-        assert_eq!(rt.state.art_style, Style::Ink);
-        for expected in [Style::Off, Style::Ink] {
-            click(&mut rt, "art-style");
-            assert!(rt.state.art_style == expected);
-            assert_eq!(rt.state.projection.session, before);
-        }
-        rt.state.draft = TextEdit::new("Draft text does not trigger background redraws");
-        rt.frame(10.0);
-        assert_eq!(
-            ids,
-            rt.state
-                .art
-                .layers
-                .iter()
-                .map(|l| l.serial)
-                .collect::<Vec<_>>()
-        );
-        assert!(!rt.state.art_active);
-    }
-    #[test]
     fn recording_split_keeps_order_is_undoable_and_ignores_cancelled_results() {
         let mut state = State::empty();
-        state.receive_voice(
-            VoiceEvent::Transcript("Meetings help. Budgets hurt.".into()),
-            0.0,
-        );
+        state.hear("Meetings help. Budgets hurt.");
         let id = state.selected.unwrap();
         state.pending_recordings.insert(id);
         state.projection.session.add("A later typed thought");
@@ -6867,7 +4113,7 @@ mod tests {
     #[test]
     fn invalid_split_or_removed_recording_never_loses_words() {
         let mut state = State::empty();
-        state.receive_voice(VoiceEvent::Transcript("Full original words".into()), 0.0);
+        state.hear("Full original words");
         let id = state.selected.unwrap();
         state.pending_recordings.insert(id);
         state.receive_recording(tacit::recording::Response {
@@ -6889,77 +4135,20 @@ mod tests {
         assert!(state.projection.session.thoughts.is_empty());
     }
     #[test]
-    fn voice_result_preserves_typed_draft_and_saves_recording() {
+    fn words_read_in_preserve_the_typed_draft() {
         let mut state = State::demo();
         state.draft = TextEdit::new("My typed thought.");
         let before = state.projection.session.clone();
-        state.receive_voice(VoiceEvent::Transcript("My spoken thought.".into()), 0.0);
+        state.hear("My spoken thought.");
         assert_eq!(state.draft.text, "My typed thought.");
         assert_eq!(
             state.projection.session.thoughts.len(),
             before.thoughts.len() + 1
         );
-        assert_eq!(state.voice_state, VoiceState::Ready);
         state.capture();
         assert_eq!(
             state.projection.session.thoughts.len(),
             before.thoughts.len() + 2
-        );
-    }
-    #[test]
-    fn voice_controls_record_stop_and_cancel_without_duplicate_commands() {
-        use std::sync::mpsc;
-        let mut rt = runtime((1280.0, 860.0));
-        let (send, commands) = mpsc::channel();
-        let (events, receive) = mpsc::channel();
-        rt.state.voice_worker = Some(voice::Worker { send, receive });
-        events.send(VoiceEvent::Ready).unwrap();
-        rt.frame(0.0);
-        click(&mut rt, "voice-start");
-        assert_eq!(commands.try_recv().unwrap(), VoiceCommand::Start);
-        rt.state.voice_command(VoiceCommand::Start);
-        assert!(commands.try_recv().is_err());
-        events.send(VoiceEvent::Recording).unwrap();
-        rt.frame(0.0);
-        click(&mut rt, "mode-direct");
-        assert!(!rt.state.direction_mode, "Recording locks the input mode");
-        assert!(
-            rt.elements()
-                .iter()
-                .filter(|e| { matches!(e.key.as_deref(), Some("mode-direct" | "mode-brainstorm")) })
-                .all(|e| e.inert && !e.focusable)
-        );
-        // A storage failure must never take away the microphone's stop control.
-        rt.state.read_only = true;
-        rt.invalidate();
-        rt.frame(0.0);
-        assert!(rt.find("thought-input").is_none());
-        click(&mut rt, "voice-stop");
-        assert_eq!(commands.try_recv().unwrap(), VoiceCommand::Finish);
-        rt.state.read_only = false;
-        events
-            .send(VoiceEvent::Transcript("A thought".into()))
-            .unwrap();
-        rt.frame(0.0);
-        click(&mut rt, "voice-start");
-        let _ = commands.try_recv();
-        events.send(VoiceEvent::Recording).unwrap();
-        rt.frame(0.0);
-        rt.state.voice_command(VoiceCommand::Cancel);
-        assert_eq!(commands.try_recv().unwrap(), VoiceCommand::Finish);
-        rt.state.voice_state = VoiceState::Recording;
-        rt.state.direction_mode = true;
-        click(&mut rt, "voice-cancel");
-        assert_eq!(commands.try_recv().unwrap(), VoiceCommand::Cancel);
-        events.send(VoiceEvent::Cancelled).unwrap();
-        assert_eq!(rt.state.draft.text, "");
-        assert!(
-            rt.state
-                .projection
-                .session
-                .thoughts
-                .iter()
-                .any(|t| t.text == "A thought")
         );
     }
     #[test]
@@ -7224,55 +4413,6 @@ mod tests {
         }
     }
     #[test]
-    fn displayed_pixels_and_presentation_commit_once_and_replay_together() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("session.json");
-        let mut state = State::empty();
-        state.journal = Some(tacit::timeline::Journal::open(&path, Session::default()).unwrap());
-        state.journal.as_mut().unwrap().begin_pixels().unwrap();
-        let before = state.journal.as_ref().unwrap().entries.len();
-        state.draft = TextEdit::new("A draft recorded with its pixels");
-        state.camera_zoom.set(1.25);
-        poll(&mut state, 0.0, &mut Tx::default());
-        assert_eq!(state.journal.as_ref().unwrap().entries.len(), before);
-        let pixels = [255, 0, 0, 255];
-        state.record_pixels((1, 1), 2.0, &pixels).unwrap();
-        let journal = state.journal.as_ref().unwrap();
-        assert_eq!(journal.entries.len(), before + 1);
-        assert_eq!(state.projection, journal.projection);
-        let expected = journal.projection.clone();
-        assert_eq!(expected.replay_scene().unwrap().draft, state.draft.text);
-        assert_eq!(
-            expected
-                .replay_scene()
-                .unwrap()
-                .workspace
-                .unwrap()
-                .camera
-                .zoom,
-            1.25
-        );
-        assert_eq!(expected.pixel_frame.as_ref().unwrap().scale, 2.0);
-        let asset = expected.pixel_frame.as_ref().unwrap().asset.clone();
-        // Reusing identical image bytes must still save a new presentation and timestamp.
-        state.draft = TextEdit::new("A changed draft");
-        state.art.now += 1.0;
-        state.record_pixels((1, 1), 1.0, &pixels).unwrap();
-        let journal = state.journal.as_ref().unwrap();
-        assert_eq!(journal.entries.len(), before + 2);
-        assert_eq!(
-            journal.projection.pixel_frame.as_ref().unwrap().asset,
-            asset
-        );
-        let loaded = tacit::timeline::Journal::read(&path).unwrap();
-        assert_eq!(loaded.projection, state.projection);
-        loaded.validate_replay().unwrap();
-        assert_eq!(
-            loaded.projection.replay_scene().unwrap().draft,
-            "A changed draft"
-        );
-    }
-    #[test]
     fn drawer_and_transcript_controls_work_at_both_window_sizes() {
         for size in [(820.0, 640.0), (1280.0, 860.0)] {
             let mut rt = runtime(size);
@@ -7494,27 +4634,12 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        // Everything the header can hold at once: a thought the mural does not show and that can
-        // be undone, artwork to hide, the other sessions, and a name too long to sit beside them.
+        // Everything the header can hold at once: a thought that can be undone, the other
+        // sessions, and a name too long to sit beside them.
         // A plan to ask for adds nothing here: it is asked for on the stage.
         let widths = |size| {
             let mut rt = runtime(size);
             let _planner = builder(&mut rt.state);
-            let (send, _requests) = std::sync::mpsc::channel();
-            let (_responses, receive) = std::sync::mpsc::channel();
-            rt.state.gallery.worker = Some(generated_art::Worker { send, receive });
-            let image = rt.state.image_cache.rgba(1, 1, vec![100, 160, 200, 255]);
-            image.wait().unwrap();
-            rt.state.gallery.layers.push(generated_art::Layer {
-                mural: Some(mural_fixture()),
-                encoded: Some(std::sync::Arc::new(vec![0])),
-                key: generated_art::CENTRAL_KEY.into(),
-                fingerprint: "fixture".into(),
-                slot: 0,
-                image,
-                born: -10.0,
-                retired: None,
-            });
             rt.state.library_base = Some(PathBuf::from("unused-library/session.json"));
             rt.state.session_name = NAME.into();
             rt.invalidate();
@@ -7530,14 +4655,7 @@ mod tests {
             rt.frame(1.0);
             rt.frame(1.0);
             assert!(offer(&mut rt, "build-plan").is_some());
-            let mut all = row(&rt, &["art-compose", "art-style", "undo", "toggle-story"]);
-            click(&mut rt, "art-compose");
-            rt.frame(1.0);
-            all.extend(row(
-                &rt,
-                &["art-progress", "art-style", "undo", "toggle-story"],
-            ));
-            all
+            row(&rt, &["undo", "toggle-story"])
         };
         // No tool is squeezed to make room in a small window.
         let (small, roomy) = (widths((820.0, 640.0)), widths((1280.0, 860.0)));
@@ -7558,8 +4676,6 @@ mod tests {
             mods: Mods::default(),
         });
         rt.frame(1.0);
-        assert!(rt.find("voice-start").is_none());
-        assert!(rt.find("voice-check").is_none());
         let elements = rt.elements();
         let submit = elements
             .iter()
@@ -7598,7 +4714,6 @@ mod tests {
             "art-notice",
             "retry-art",
             "art-dismiss",
-            "voice-check",
         ] {
             assert!(
                 rt.find(key).is_none(),
@@ -7627,24 +4742,6 @@ mod tests {
                 .any(|e| e.key.as_deref() == Some("session-status")
                     && e.text.as_deref().is_some_and(|t| t.contains("disk full")))
         );
-    }
-    #[test]
-    fn live_voice_keeps_transcript_review_visible() {
-        let mut rt = runtime((820.0, 640.0));
-        rt.state.selected = None;
-        rt.state.receive_speech_segment(
-            "current",
-            1,
-            tacit::timeline::Cue {
-                start_ms: 0,
-                end_ms: 1000,
-                text: "A fresh spoken idea".into(),
-            },
-        );
-        rt.frame(1.0);
-        assert_eq!(rt.state.selected, None);
-        assert!(rt.find("live-segment-current-1").is_some());
-        assert!(rt.find("selected-original").is_none());
     }
 
     #[test]
@@ -7684,35 +4781,13 @@ mod tests {
             started.elapsed().as_secs_f64() * 1000.0 / 120.0
         );
 
-        let (send, _requests) = std::sync::mpsc::channel();
-        let (_responses, receive) = std::sync::mpsc::channel();
-        let mut gallery = Gallery::default();
-        gallery.worker = Some(generated_art::Worker { send, receive });
-        gallery.update(&session, Style::Ink, false, 0.0, &mut Tx::default());
-        let started = Instant::now();
-        for _ in 0..1000 {
-            black_box(gallery.update(&session, Style::Ink, false, 1.0, &mut Tx::default()));
-        }
-        println!(
-            "PERF art_planning_ms_per_tick {:.3}",
-            started.elapsed().as_secs_f64()
-        );
-
         let dir = tempfile::tempdir().unwrap();
         rt.state.journal = Some(
             tacit::timeline::Journal::open(&dir.path().join("session.json"), session).unwrap(),
         );
-        let mut pixels = [232, 227, 207, 255].repeat(1280 * 860);
-        let started = Instant::now();
         for n in 0..40 {
-            pixels[n * 4] = n as u8;
             poll(&mut rt.state, n as f64 / 60.0, &mut Tx::default());
-            rt.state.record_pixels((1280, 860), 1.0, &pixels).unwrap();
         }
-        println!(
-            "PERF archive_ms_per_frame {:.3}",
-            started.elapsed().as_secs_f64() * 1000.0 / 40.0
-        );
         let journal = rt.state.journal.as_ref().unwrap();
         let at = journal.duration();
         let started = Instant::now();
@@ -8200,11 +5275,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
         s.journal = Some(tacit::timeline::Journal::open(&path, Session::default()).unwrap());
-        assert!(s.capturing_pixels());
+        assert!(s.recording());
         s.open_room();
-        assert!(s.reading_notes() && !s.capturing_pixels());
+        assert!(s.reading_notes() && !s.recording());
         s.close_room();
-        assert!(s.capturing_pixels());
+        assert!(s.recording());
         // A session that cannot be edited can still read: reading changes nothing.
         s.close_room();
         s.read_only = true;
@@ -8840,9 +5915,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
         s.journal = Some(tacit::timeline::Journal::open(&path, Session::default()).unwrap());
-        assert!(s.reading_artifact().is_some() && !s.capturing_pixels());
+        assert!(s.reading_artifact().is_some() && !s.recording());
         s.close_artifact();
-        assert!(s.capturing_pixels());
+        assert!(s.recording());
 
         // Escape first puts away the words a task rests on, and then leaves for the map.
         let mut rt = reader();
@@ -9631,42 +6706,11 @@ mod tests {
         rt.frame(2.0);
         rt.frame(2.1);
     }
-    /// A recording of what to change begins, over what is read now.
-    fn speak(rt: &mut Runtime<State>, id: &str) {
+    /// What to change in what is read is sent, the composer set to guidance.
+    fn send(rt: &mut Runtime<State>, words: &str) {
         rt.state.direction_mode = true;
-        let started = std::time::Instant::now();
-        let id = id.to_owned();
-        rt.state.receive_voice(
-            VoiceEvent::Started {
-                id: id.clone(),
-                started,
-            },
-            3.0,
-        );
-        rt.state.projection.audio.push(tacit::timeline::Audio {
-            id,
-            asset: "audio.wav".into(),
-            start_ms: 0,
-            duration_ms: 1000,
-            sample_rate: 16000,
-            samples: 16000,
-        });
-        rt.invalidate();
-        rt.frame(3.0);
-    }
-    /// The recording ends, and its words arrive.
-    fn heard(rt: &mut Runtime<State>, id: &str, words: &str) {
-        let cue = tacit::timeline::Cue {
-            start_ms: 0,
-            end_ms: 1000,
-            text: words.into(),
-        };
-        let event = VoiceEvent::TimedTranscript {
-            id: id.into(),
-            text: words.into(),
-            cues: vec![cue],
-        };
-        rt.state.receive_voice(event, 4.0);
+        rt.state.direction_draft = TextEdit::new(words);
+        rt.state.submit_direction();
         rt.invalidate();
         rt.frame(4.0);
         rt.frame(4.1);
@@ -9729,7 +6773,7 @@ mod tests {
         assert_eq!(feedback(&rt), applying);
         assert!(rt.find("artifact-progress").is_some());
         assert!(shows(&rt, "Changing the plan as you asked…"));
-        assert!(shows(&rt, "Applying guidance…") && rt.find("voice-start").is_none());
+        assert!(shows(&rt, "Applying guidance…"));
         press(&mut rt, Key::Enter);
         click(&mut rt, "mode-brainstorm");
         assert!(rt.state.direction_mode && planner.0.try_recv().is_err());
@@ -9993,44 +7037,7 @@ mod tests {
         assert_eq!(rt.state.artifact(expert), Some(&changed));
     }
     #[test]
-    fn what_is_said_over_one_work_is_not_carried_out_over_another() {
-        let mut rt = runtime((1280.0, 860.0));
-        let (_placing, _stewarding, mut map, _answer) = lanes(&mut rt.state);
-        let planner = builder(&mut rt.state);
-        rt.invalidate();
-        plan(&mut rt, &planner, first_plan());
-        let words = "Priya names the owners";
-
-        // Begun over the plan and ended over the map: the map's agent is not asked to do it.
-        speak(&mut rt, "first");
-        click(&mut rt, "view-map");
-        heard(&mut rt, "first", words);
-        let kept = "That was said over the plan; your instruction is kept here";
-        assert_eq!(feedback(&rt), kept);
-        assert_eq!(rt.state.direction_draft.text, words);
-        assert!(map.try_recv().is_err() && rt.state.queued_direction.is_none());
-        assert!(planner.0.try_recv().is_err());
-
-        // Begun over the map and ended over the plan: the planner is not asked to do it.
-        let sort = "Group what was said about owners";
-        speak(&mut rt, "second");
-        click(&mut rt, "view-plan");
-        heard(&mut rt, "second", sort);
-        let kept = "That was said over the map; your instruction is kept here";
-        assert_eq!(feedback(&rt), kept);
-        assert_eq!(rt.state.direction_draft.text, sort);
-        assert!(planner.0.try_recv().is_err() && map.try_recv().is_err());
-
-        // Begun and ended over the plan, it is the planner's to carry out.
-        speak(&mut rt, "third");
-        heard(&mut rt, "third", words);
-        let asked = planner.0.try_recv().expect("the planner was asked");
-        assert_eq!(asked.instruction.as_deref(), Some(words));
-        assert_eq!(feedback(&rt), "Applying your guidance to the plan…");
-        assert!(map.try_recv().is_err() && rt.state.queued_direction.is_none());
-    }
-    #[test]
-    fn a_spoken_instruction_that_cannot_be_carried_out_waits_in_the_composer_and_says_why() {
+    fn an_instruction_that_cannot_be_carried_out_waits_in_the_composer_and_says_why() {
         use tacit::expert::worker::{Outcome, Response};
         let mut rt = runtime((1280.0, 860.0));
         let planner = builder(&mut rt.state);
@@ -10043,8 +7050,7 @@ mod tests {
         // Said while the plan is being built for the first time.
         click(&mut rt, "build-plan");
         let building = planner.0.try_recv().unwrap();
-        speak(&mut rt, "first");
-        heard(&mut rt, "first", words);
+        send(&mut rt, words);
         let kept = "The plan is still being built; your instruction is kept here";
         assert_eq!(feedback(&rt), kept);
         assert!(waits(&rt));
@@ -10062,8 +7068,7 @@ mod tests {
         );
 
         // Said again with no plan to change.
-        speak(&mut rt, "second");
-        heard(&mut rt, "second", words);
+        send(&mut rt, words);
         let kept = "There is no plan to change yet; your instruction is kept here";
         assert_eq!(feedback(&rt), kept);
         assert!(waits(&rt));
@@ -10071,8 +7076,7 @@ mod tests {
         // Said over a plan with nobody to change it: the composer says what is missing.
         plan(&mut rt, &planner, first_plan());
         rt.state.builder = None;
-        speak(&mut rt, "third");
-        heard(&mut rt, "third", words);
+        send(&mut rt, words);
         let lacks = "Plan guidance needs OpenRouter. You can still capture ideas in Brainstorm.";
         assert_eq!(feedback(&rt), lacks);
         assert!(shows(&rt, "Plan guidance unavailable"));
@@ -10229,8 +7233,7 @@ mod tests {
         let waits = "The plan is being built. Say what to change when it is done.";
         assert_eq!(feedback(&rt), waits);
         // What is said of the process meanwhile is kept, and nobody is asked.
-        speak(&mut rt, "first");
-        heard(&mut rt, "first", words);
+        send(&mut rt, words);
         let kept = "The plan is still being built; your instruction is kept here";
         assert_eq!(feedback(&rt), kept);
         assert!(rt.state.direction_draft.text == words && desk.0.try_recv().is_err());
@@ -10278,8 +7281,7 @@ mod tests {
         // Something is said of the plan while the designer still has its build in hand. It
         // is kept, and nobody is asked.
         let other = "Dana owns the notes";
-        speak(&mut rt, "second");
-        heard(&mut rt, "second", other);
+        send(&mut rt, other);
         let kept = "The process is still being built; your instruction is kept here";
         assert_eq!(feedback(&rt), kept);
         assert!(rt.state.direction_draft.text == other && desk.0.try_recv().is_err());
@@ -10295,14 +7297,6 @@ mod tests {
         let ready = "Say what to change in the plan. What you decide stays as you put it.";
         assert_eq!(feedback(&rt), ready);
         assert_eq!(rt.state.direction_draft.text, other);
-
-        // What is said over the plan is not carried out over the process.
-        speak(&mut rt, "third");
-        click(&mut rt, "view-process");
-        heard(&mut rt, "third", words);
-        let kept = "That was said over the plan; your instruction is kept here";
-        assert_eq!(feedback(&rt), kept);
-        assert!(rt.state.direction_draft.text == words && desk.0.try_recv().is_err());
     }
     #[test]
     fn the_process_in_the_demo_is_built_whole_from_what_its_conversation_says() {

@@ -1,24 +1,13 @@
-//! Voice-first workspace; the original renderer remains available for legacy replay.
+//! The workspace: the stage with the map or what an expert made, the dock and the header.
 use super::*;
 use kit::Icon;
 use tacit::camera::Camera;
 use tacit::model::ParkKind;
 
 impl State {
-    pub(super) fn voice_in_progress(&self) -> bool {
-        matches!(
-            self.voice_state,
-            VoiceState::Starting
-                | VoiceState::Recording
-                | VoiceState::Finishing
-                | VoiceState::Cancelling
-        )
-    }
-
     fn input_mode_locked(&self) -> bool {
         self.read_only
             || self.replay.is_some()
-            || self.voice_in_progress()
             || self.directing()
             || self.desk.directed()
             || self.queued_direction.is_some()
@@ -361,7 +350,7 @@ fn mode_controls(s: &State) -> El {
             .role("tab")
             .focus_selected(active)
             .help(if s.input_mode_locked() {
-                "Finish the current recording or guidance before changing modes.".to_owned()
+                "Finish the current guidance before changing modes.".to_owned()
             } else if direction && s.reading_artifact().is_some() {
                 format!("Say what to change in the {work}. What you decide stays as you put it.")
             } else if direction {
@@ -375,121 +364,33 @@ fn mode_controls(s: &State) -> El {
     modes
 }
 
-fn voice_controls(s: &State) -> El {
-    // A running microphone always keeps its stop control, including after a save error.
-    if !s.voice_in_progress() {
-        let applying = s.directing()
-            || s.desk.directed()
-            || (s.queued_direction.is_some() && s.pending_recordings.is_empty());
-        // Guidance needs whoever keeps what is read: the map agent, or the artifact's expert.
-        let (guided, able) = match s.reading_artifact() {
-            Some(expert) => (expert.name, s.can_build()),
-            None => ("Map", s.agent.is_some()),
-        };
-        let unavailable = format!("{guided} guidance unavailable");
-        let idle = if s.read_only {
-            Some("Read-only session")
-        } else if applying {
-            Some("Applying guidance…")
-        } else if s.queued_direction.is_some() {
-            Some("Finishing captured thoughts…")
-        } else if s.direction_mode && !able {
-            Some(unavailable.as_str())
-        } else if s.voice_worker.is_none() {
-            Some("Voice unavailable")
-        } else {
-            None
-        };
-        if let Some(message) = idle {
-            return kit::notice(message, "voice-progress");
-        }
-    }
-    let action = match s.voice_state {
-        VoiceState::Ready => kit::primary(
-            Some(Icon::Mic),
-            if s.direction_mode {
-                "Speak guidance"
-            } else {
-                "Start recording"
-            },
-            "voice-start",
-            GREEN,
-            |s| s.voice_command(VoiceCommand::Start),
-        )
-        .help("Record your voice. Your typed draft is kept separately."),
-        VoiceState::Recording => kit::primary(
-            Some(Icon::Stop),
-            if s.direction_mode {
-                "Stop & direct"
-            } else {
-                "Finish recording"
-            },
-            "voice-stop",
-            RED,
-            |s| s.voice_command(VoiceCommand::Finish),
-        ),
-        VoiceState::Unavailable => kit::primary(
-            Some(Icon::Retry),
-            "Reconnect Hex",
-            "voice-check",
-            INK,
-            |s| s.voice_command(VoiceCommand::Check),
-        )
-        .help("Open Hex with a local model loaded, then retry the connection."),
-        state => kit::notice(
-            match state {
-                VoiceState::Checking => "Connecting to Hex…",
-                VoiceState::Starting => "Opening microphone…",
-                VoiceState::Finishing => "Finishing transcript…",
-                VoiceState::Cancelling => "Discarding guidance…",
-                _ => unreachable!(),
-            },
-            "voice-progress",
-        ),
+/// What the composer is waiting on, where it is waiting: nothing more can be asked of it then.
+fn waiting(s: &State) -> Option<El> {
+    let applying = s.directing()
+        || s.desk.directed()
+        || (s.queued_direction.is_some() && s.pending_recordings.is_empty());
+    // Guidance needs whoever keeps what is read: the map agent, or the artifact's expert.
+    let (guided, able) = match s.reading_artifact() {
+        Some(expert) => (expert.name, s.can_build()),
+        None => ("Map", s.agent.is_some()),
     };
-    let mut controls = row().gap(8.0).center_y();
-    if s.voice_state == VoiceState::Recording {
-        controls = controls.child(
-            row()
-                .center_y()
-                .gap(7.0)
-                .px(6.0)
-                .child(kit::pulse(RED))
-                .child(
-                    kit::caption(time(s.voice_seconds * 1000), 13.0, 600.0, RED)
-                        .key("recording-timer")
-                        .label(format!(
-                            "Recording, {} elapsed",
-                            time(s.voice_seconds * 1000)
-                        )),
-                ),
-        );
-    }
-    controls = controls.child(action);
-    if s.voice_state == VoiceState::Recording && s.direction_mode {
-        controls = controls.child(kit::tool(None, "Cancel", "voice-cancel", |s| {
-            s.voice_command(VoiceCommand::Cancel)
-        }));
-    }
-    controls
+    let unavailable = format!("{guided} guidance unavailable");
+    let message = if s.read_only {
+        "Read-only session"
+    } else if applying {
+        "Applying guidance…"
+    } else if s.queued_direction.is_some() {
+        "Finishing captured thoughts…"
+    } else if s.direction_mode && !able {
+        unavailable.as_str()
+    } else {
+        return None;
+    };
+    Some(kit::notice(message, "voice-progress"))
 }
 
-fn voice_feedback(s: &State) -> String {
-    // Connection failures must stay visible in both input modes.
-    if s.voice_in_progress() || s.voice_state == VoiceState::Checking {
-        if s.voice_state == VoiceState::Recording && s.voice_status == "Listening with Hex" {
-            return if s.direction_mode {
-                "Describe the change. Your guidance is applied when you finish."
-            } else {
-                "Listening. Your words appear above as the map takes shape."
-            }
-            .into();
-        }
-        return s.voice_status.clone();
-    }
-    if s.voice_state == VoiceState::Unavailable && s.voice_worker.is_some() {
-        return s.voice_status.clone();
-    }
+/// The line under the composer: what guidance came to, or what became of the words read in.
+fn feedback(s: &State) -> String {
     if s.direction_mode {
         return match s.reading_artifact() {
             Some(expert) => s.guidance(expert),
@@ -499,18 +400,16 @@ fn voice_feedback(s: &State) -> String {
             None => s.direction_status.clone(),
         };
     }
-    if s.voice_worker.is_none() {
-        return "Voice is available in the desktop app. You can type a thought instead.".into();
+    if s.voice_status.is_empty() {
+        return "Type a thought, or drop a file: a document, a transcript or a recording.".into();
     }
     s.voice_status.clone()
 }
 fn drawer(s: &State) -> El {
-    let can_switch = !s.voice_in_progress()
-        && !s.directing()
+    let can_switch = !s.directing()
         && s.queued_direction.is_none()
         && s.pending_recordings.is_empty()
-        && s.reading.is_empty()
-        && !s.video_busy();
+        && s.reading.is_empty();
     let mut list = col().gap(2.0).grow(1.0).min_h(0.0).scroll(ScrollSpec {
         stick_bottom: false,
     });
@@ -792,7 +691,7 @@ fn transcript(s: &State) -> El {
             );
     } else if count == 0 {
         lines = lines.child(label(
-            "Speak freely. Your words appear here while the map takes shape above.",
+            "Type a thought or drop a file. What was said appears here while the map takes shape above.",
             16.0,
             MUTED,
         ));
@@ -1034,7 +933,7 @@ fn dock(s: &State) -> El {
     let lot = (s.projection.session.parked.iter()).any(|p| Some(p.thought.id) == s.selected);
     let mut dock = kit::card(col().key("composer")).gap(10.0).padding(14.0);
 
-    if inspecting || has_transcript(s) || s.voice_in_progress() {
+    if inspecting || has_transcript(s) {
         let mut tabs = row()
             .gap(4.0)
             .center_y()
@@ -1068,38 +967,30 @@ fn dock(s: &State) -> El {
                 .help("Thoughts kept beside the map: not yet, off topic, or asides."),
             );
         }
-        if !inspecting && s.replay.is_none() {
-            if !s.transcript_following {
-                let title = if s.voice_state == VoiceState::Recording {
-                    "Jump to live"
-                } else {
-                    "Jump to latest"
-                };
-                tabs = tabs.child(
-                    row()
-                        .key("transcript-follow")
-                        .role("button")
-                        .label(title)
-                        .focusable(true)
-                        .center_y()
-                        .gap(4.0)
-                        .pl(12.0)
-                        .pr(8.0)
-                        .h(28.0)
-                        .radius(14.0)
-                        .fill(GREEN.alpha(0.10))
-                        .hover(GREEN.alpha(0.18))
-                        .press_scale(0.96)
-                        .on_press_tx(|s: &mut State, tx| {
-                            s.transcript_following = true;
-                            tx.scroll_to_instant("transcript-scroll", 0.0, 1_000_000_000.0);
-                        })
-                        .child(kit::caption(title, 12.0, 600.0, GREEN))
-                        .child(kit::icon(Icon::Down, 13.0, GREEN)),
-                );
-            } else if s.voice_state == VoiceState::Recording {
-                tabs = tabs.child(kit::caption("Following live", 11.5, 500.0, GREEN).px(8.0));
-            }
+        if !inspecting && s.replay.is_none() && !s.transcript_following {
+            let title = "Jump to latest";
+            tabs = tabs.child(
+                row()
+                    .key("transcript-follow")
+                    .role("button")
+                    .label(title)
+                    .focusable(true)
+                    .center_y()
+                    .gap(4.0)
+                    .pl(12.0)
+                    .pr(8.0)
+                    .h(28.0)
+                    .radius(14.0)
+                    .fill(GREEN.alpha(0.10))
+                    .hover(GREEN.alpha(0.18))
+                    .press_scale(0.96)
+                    .on_press_tx(|s: &mut State, tx| {
+                        s.transcript_following = true;
+                        tx.scroll_to_instant("transcript-scroll", 0.0, 1_000_000_000.0);
+                    })
+                    .child(kit::caption(title, 12.0, 600.0, GREEN))
+                    .child(kit::icon(Icon::Down, 13.0, GREEN)),
+            );
         }
         if s.replay.is_none() && !lot {
             tabs = tabs.child(
@@ -1165,7 +1056,7 @@ fn dock(s: &State) -> El {
         return dock;
     }
 
-    // One bar for everything you can say to the map: how, typed, or spoken.
+    // One bar for everything you can say to the map, and how it is to be taken.
     // Keyed, so the bar stays itself when the transcript first appears above it.
     let mut bar = row().key("dock-bar").gap(10.0).items_end();
     if s.read_only {
@@ -1188,9 +1079,9 @@ fn dock(s: &State) -> El {
             .color(INK)
             .placeholder(
                 if s.direction_mode {
-                    format!("Or type {} guidance…", s.directs())
+                    format!("Type {} guidance…", s.directs())
                 } else {
-                    "Or type a thought…".to_owned()
+                    "Type a thought…".to_owned()
                 },
                 MUTED,
             )
@@ -1251,10 +1142,13 @@ fn dock(s: &State) -> El {
         }
         bar = bar.child(mode_controls(s)).child(input);
     }
-    dock = dock.child(bar.child(voice_controls(s)));
+    dock = dock.child(match waiting(s) {
+        Some(notice) => bar.child(notice),
+        None => bar,
+    });
     if !s.read_only {
         dock = dock.child(
-            label(voice_feedback(s), 11.5, MUTED)
+            label(feedback(s), 11.5, MUTED)
                 .key("voice-feedback")
                 .px(6.0)
                 .wrap_anywhere(),
@@ -1323,7 +1217,7 @@ fn empty_map(s: &State) -> El {
             col()
                 .items_center()
                 .gap(2.0)
-                .child(label("Speak a thought. Follow a question.", 15.0, MUTED))
+                .child(label("Type a thought. Drop in a file.", 15.0, MUTED))
                 .child(label("Let the connections take shape.", 15.0, MUTED))
                 .child(
                     label(
@@ -1341,7 +1235,7 @@ fn empty_map(s: &State) -> El {
         }
         None => stage,
     };
-    // A recording or queued guidance holds its mode, and then a starter could not open a thought.
+    // Queued guidance holds its mode, and then a starter could not open a thought.
     if s.read_only || s.direction_mode && s.input_mode_locked() {
         return stage;
     }
@@ -1435,34 +1329,15 @@ fn status(s: &State) -> El {
             .min_w(0.0)
             .wrap_anywhere(),
         );
-    if s.replay.is_none() && !s.read_only {
-        if s.path.is_some() && unsaved {
-            status = status.child(kit::tool(
-                Some(Icon::Retry),
-                "Retry save",
-                "save",
-                State::save,
-            ));
-        }
-        if s.voice_worker.is_some()
-            && s.journal.is_some()
-            && matches!(s.voice_state, VoiceState::Ready | VoiceState::Unavailable)
-            && s.projection.audio.iter().any(|a| {
-                !s.projection
-                    .transcripts
-                    .iter()
-                    .any(|(id, _, _)| id == &a.id)
-            })
-        {
-            status = status.child(kit::tool(
-                Some(Icon::Retry),
-                "Retry transcript",
-                "retry-transcript",
-                State::retry_transcript,
-            ));
-        }
+    if s.replay.is_none() && !s.read_only && s.path.is_some() && unsaved {
+        status = status.child(kit::tool(
+            Some(Icon::Retry),
+            "Retry save",
+            "save",
+            State::save,
+        ));
     }
-    status.child(session_video_controls(s).key("session-video"))
+    status.child(session_controls(s).key("session-controls"))
 }
 
 /// Where every screen starts: the mark, the way to the other sessions, and this one's name.
@@ -1482,55 +1357,6 @@ fn header(s: &State) -> El {
                 .ml(4.0)
                 .truncate(),
         )
-}
-
-/// Artwork is made when someone asks for it. The header offers the ask while the conversation
-/// holds something the mural does not show, says when a scene is on its way, and can put the
-/// mural out of sight.
-fn artwork(s: &State, mut header: El) -> El {
-    let shown = s.art_style != Style::Off;
-    let mural = s.gallery.has_mural();
-    if shown && s.gallery.is_working() {
-        header = header.child(kit::progress("Composing artwork…", "art-progress"));
-    } else if (shown || !mural)
-        && !s.read_only
-        && s.gallery.worker.is_some()
-        && s.gallery.is_behind()
-    {
-        header = header.child(
-            kit::tool(
-                Some(Icon::Spark),
-                if mural {
-                    "Update artwork"
-                } else {
-                    "Create artwork"
-                },
-                "art-compose",
-                |s| {
-                    s.art_style = Style::Ink;
-                    s.gallery.compose();
-                },
-            )
-            .help(if mural {
-                "Add what has been said since to the mural"
-            } else {
-                "Draw this conversation as a mural"
-            }),
-        );
-    }
-    if !s.gallery.layers.is_empty() {
-        header = header.child(kit::tool(
-            Some(Icon::Image),
-            if shown {
-                "Hide artwork"
-            } else {
-                "Show artwork"
-            },
-            "art-style",
-            |s| s.art_style = s.art_style.toggle(),
-        ));
-    }
-    header
 }
 
 /// The window around a screen's column, with the sessions drawer beside it or over it.
@@ -1574,60 +1400,6 @@ fn window(s: &State, cx: &mut Cx<State>, center: El) -> El {
             );
     }
     root
-}
-
-/// A saved session's original pixels, framed the way its map would be.
-pub(super) fn video(s: &State, cx: &mut Cx<State>) -> El {
-    let picture = if let Some((_, image)) = &s.pixel_image {
-        el().pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
-            .w_full()
-            .h(0.0)
-            .grow(1.0)
-            .min_h(0.0)
-    } else {
-        col()
-            .key("video-gap")
-            .w_full()
-            .grow(1.0)
-            .center()
-            .gap(10.0)
-            .padding(24.0)
-            .child(kit::icon(Icon::Film, 28.0, MUTED.alpha(0.7)))
-            .child(label(
-                "No original pixels were captured at this time.",
-                14.0,
-                MUTED,
-            ))
-    };
-    let center = col()
-        .key("workspace")
-        .w(0.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .gap(12.0)
-        .child(
-            header(s).child(
-                row()
-                    .center_y()
-                    .gap(7.0)
-                    .pr(8.0)
-                    .child(kit::icon(Icon::Film, 16.0, GREEN))
-                    .child(kit::eyebrow("SESSION VIDEO", GREEN)),
-            ),
-        )
-        .child(
-            kit::stage(col())
-                .w_full()
-                .h(0.0)
-                .grow(1.0)
-                .min_h(0.0)
-                .clip_rounded(kit::CARD)
-                .child(picture),
-        )
-        .child(replay_controls(s))
-        .child(status(s));
-    window(s, cx, center)
 }
 
 /// One of the places a dragged file can be let go of, lit while the drag is over it.
@@ -1791,9 +1563,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         let built = s.reading_artifact();
         let making = s.making();
-        if !s.story && !s.reading_notes() && built.is_none() && !making {
-            header = artwork(s, header);
-        }
         // In an artifact, undo is the artifact's own: it takes back a build.
         let undo = match built {
             Some(expert) => s.can_undo_artifact(expert),
@@ -1868,43 +1637,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.replay.is_some() {
         center = center.child(replay_controls(s));
-    } else if s.art_style != Style::Off
-        && s.gallery.worker.is_some()
-        && !s.gallery.status.is_empty()
-        && !s.gallery.status.starts_with("Art ·")
-    {
-        // Nothing tries again by itself, so a failure stays until someone retries it or puts
-        // it away.
-        center = center.child(
-            row()
-                .key("art-notice")
-                .gap(4.0)
-                .center_y()
-                .pl(14.0)
-                .pr(6.0)
-                .py(4.0)
-                .radius(20.0)
-                .fill(GOLD.alpha(0.09))
-                .child(
-                    label(&s.gallery.status, 12.0, INK)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .mr(4.0)
-                        .wrap_anywhere(),
-                )
-                .child(enabled(
-                    kit::tool(Some(Icon::Retry), "Retry art", "retry-art", |s| {
-                        s.gallery.compose()
-                    }),
-                    !s.read_only,
-                ))
-                .child(kit::icon_button(
-                    Icon::Close,
-                    "Dismiss",
-                    "art-dismiss",
-                    |s| s.gallery.status.clear(),
-                )),
-        );
     }
     if s.replay.is_none() && !s.file_notice.is_empty() {
         // A file that could not be read is said so until someone reads it again or puts the

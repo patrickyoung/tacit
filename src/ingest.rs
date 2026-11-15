@@ -42,6 +42,8 @@ pub enum Kind {
     Image,
     Audio,
     Video,
+    /// A meeting's transcript, read exactly: who spoke and what they said.
+    Transcript,
 }
 impl Kind {
     /// What a file is taken to be, by its extension. `None` is a file this cannot read.
@@ -57,6 +59,7 @@ impl Kind {
                 Self::Audio
             }
             "mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" => Self::Video,
+            "vtt" => Self::Transcript,
             _ => return None,
         })
     }
@@ -303,6 +306,13 @@ impl Reader {
                 Ok(Words::Written(String::from_utf8_lossy(&bytes).into_owned()))
             }
             Kind::Document => Ok(Words::Written(document(path, name)?)),
+            Kind::Transcript => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|_| format!("{name} could not be opened"))?;
+                let turns = crate::transcript::vtt(&text)
+                    .ok_or_else(|| format!("{name} is not a transcript Tacit can read"))?;
+                Ok(Words::Written(crate::transcript::written(&turns)))
+            }
             Kind::Pdf => {
                 let text = pdf(path).unwrap_or_default();
                 if !text.trim().is_empty() {
@@ -724,6 +734,7 @@ mod tests {
             ("board.HEIC", Some(Kind::Image)),
             ("talk.mp3", Some(Kind::Audio)),
             ("demo.mov", Some(Kind::Video)),
+            ("standup.vtt", Some(Kind::Transcript)),
             ("archive.zip", None),
             ("Makefile", None),
             ("odd.p d", None),
@@ -800,6 +811,26 @@ mod tests {
         );
         assert!(statements("no json here", 3).is_empty());
         assert!(statements(r#"{"statements":[]}"#, 3).is_empty());
+    }
+
+    #[test]
+    fn a_meeting_transcript_is_read_as_who_said_what() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("standup.vtt");
+        let cues = "WEBVTT\n\n00:00:01.200 --> 00:00:06.400\n<v Alex Morgan>We pilot on Monday.</v>\n\n\
+            00:00:06.800 --> 00:00:12.100\n<v Priya Shah>The access review is done by Wednesday.</v>\n";
+        std::fs::write(&path, cues).unwrap();
+        let reader = Reader::new(None);
+        let read = |path: &Path| reader.text(path, "standup.vtt", Kind::Transcript, &|_| {});
+        assert_eq!(
+            read(&path).unwrap(),
+            "Alex Morgan: We pilot on Monday.\nPriya Shah: The access review is done by Wednesday."
+        );
+        std::fs::write(&path, "Notes, not cues").unwrap();
+        assert_eq!(
+            read(&path).unwrap_err(),
+            "standup.vtt is not a transcript Tacit can read"
+        );
     }
 
     #[test]

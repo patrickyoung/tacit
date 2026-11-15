@@ -3240,7 +3240,6 @@ dependencies = [
  "time",
  "tokio",
  "ureq",
- "wgpu",
 ]
 
 [[package]]

@@ -333,6 +333,17 @@ fn transactions_are_atomic_and_presentation_pins_the_displayed_revision_and_cloc
     j.validate_replay().unwrap();
 }
 
+/// One pixel as a PNG, the way a frame of an older session's recording was kept.
+fn one_pixel_png(rgba: [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&rgba).unwrap();
+    drop(writer);
+    out
+}
 #[test]
 fn pixel_transactions_preserve_presentation_format_and_roll_back_invalid_frames() {
     use tacit::timeline::{PixelFrame, RENDERER, content_hash};
@@ -344,7 +355,7 @@ fn pixel_transactions_preserve_presentation_format_and_roll_back_invalid_frames(
     scene.render_time = Some(1.25);
     scene.session_title = "A saved map".into();
     let expected = scene.presentation_value().unwrap();
-    let png = tacit::video_archive::png_bytes(1, 1, &[12, 34, 56, 255]).unwrap();
+    let png = one_pixel_png([12, 34, 56, 255]);
     let frame = PixelFrame {
         asset: journal.import_bytes(&png, "png").unwrap(),
         width: 1,

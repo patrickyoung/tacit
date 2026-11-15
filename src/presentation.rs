@@ -214,7 +214,7 @@ impl crate::timeline::Projection {
                 {
                     scene.artwork.push(Artwork {
                         mural: art.mural.clone(),
-                        key: crate::generated_art::CENTRAL_KEY.into(),
+                        key: crate::artist::CENTRAL_KEY.into(),
                         fingerprint: art.fingerprint.clone(),
                         slot: 0,
                         asset: art.asset.clone(),
@@ -270,7 +270,7 @@ impl crate::timeline::Journal {
         for a in &scene.artwork {
             let artwork = SessionArtwork {
                 mural: a.mural.clone(),
-                scope: if a.key == crate::generated_art::CENTRAL_KEY {
+                scope: if a.key == crate::artist::CENTRAL_KEY {
                     crate::timeline::ArtworkScope::Map
                 } else {
                     crate::timeline::ArtworkScope::Theme

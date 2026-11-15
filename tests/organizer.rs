@@ -1,7 +1,4 @@
-use tacit::{
-    model::{Assignment, Interpretation, Relationship, Role, Session},
-    organizer,
-};
+use tacit::model::{Assignment, Interpretation, Relationship, Role, Session};
 fn proposal(s: &Session) -> Interpretation {
     Interpretation {
         categories: vec![],
@@ -30,7 +27,9 @@ fn model_updates_never_rewrite_words_or_override_user_placement() {
     s.move_thought(1);
     let original = s.thoughts[0].clone();
     let raw = serde_json::to_string(&proposal(&s)).unwrap();
-    organizer::parse(&raw, &s).unwrap().apply(&mut s).unwrap();
+    let read: Interpretation = serde_json::from_str(&raw).unwrap();
+    read.validate(&s).unwrap();
+    read.apply(&mut s).unwrap();
     assert_eq!(s.thoughts[0], original);
     assert!(s.interpretation.is_some());
     s.validate().unwrap();
@@ -51,7 +50,7 @@ fn malformed_unknown_duplicate_and_missing_references_are_rejected_atomically() 
     p.assignments.pop();
     assert!(p.apply(&mut s).is_err());
     assert_eq!(s, before);
-    assert!(organizer::parse("not JSON", &s).is_err());
+    assert!(serde_json::from_str::<Interpretation>("not JSON").is_err());
 }
 #[test]
 fn new_capture_invalidates_old_story() {
