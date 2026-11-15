@@ -1,9 +1,7 @@
 //! The venture analyst: talk about a product or a business becomes a lean canvas: the
 //! problem, who has it, what is offered, how it reaches them and how the money works. A
 //! definition only: the loop that runs it is `super::turn`.
-use super::{Cell, Expert, Family, Finding, Kind, View, lacking, of};
-use crate::artifact::Artifact;
-use crate::model::Session;
+use super::{Cell, Expert, Family, Kind, Rule, View, Wants};
 
 const fn kind(name: &'static str, says: &'static str) -> Kind {
     Kind {
@@ -99,32 +97,33 @@ const GROUNDING: &str = "What goes in each box comes only from what was said; a 
 
 /// What a venture analyst would not hand over: a canvas that does not say who it is for, what
 /// trouble they have or what is promised, with nobody asked.
-fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
-    let unasked = artifact.questions.is_empty() && !artifact.nodes.is_empty();
-    let none = |kind| of(artifact, kind).next().is_none() && unasked;
-    let advice = "Add what was said that belongs there, or ask for it in one question.";
-    let found = [
-        lacking(
-            "no_segment",
-            none("segment"),
-            "No customer segment is recorded and no question asks",
-            advice,
-        ),
-        lacking(
-            "no_problem",
-            none("problem"),
-            "No problem is recorded and no question asks",
-            advice,
-        ),
-        lacking(
-            "no_proposition",
-            none("proposition"),
-            "No proposition is recorded and no question asks",
-            advice,
-        ),
-    ];
-    found.into_iter().flatten().collect()
-}
+const ADD: &str = "Add what was said that belongs there, or ask for it in one question.";
+const RULES: &[Rule] = &[
+    Rule {
+        strain: "no_segment",
+        kinds: &["segment"],
+        wants: Wants::Any,
+        asked: true,
+        says: "No customer segment is recorded and no question asks",
+        advice: ADD,
+    },
+    Rule {
+        strain: "no_problem",
+        kinds: &["problem"],
+        wants: Wants::Any,
+        asked: true,
+        says: "No problem is recorded and no question asks",
+        advice: ADD,
+    },
+    Rule {
+        strain: "no_proposition",
+        kinds: &["proposition"],
+        wants: Wants::Any,
+        asked: true,
+        says: "No proposition is recorded and no question asks",
+        advice: ADD,
+    },
+];
 
 /// The venture analyst. `method` goes up when its vocabulary or its method changes.
 pub static CANVAS: Expert = Expert {
@@ -134,10 +133,9 @@ pub static CANVAS: Expert = Expert {
     says: "A business on one page: the problem, the customers, the offer and the money.",
     method: 1,
     kinds: KINDS,
-    links: &[],
     builder: BUILDER,
     grounding: GROUNDING,
-    checks,
-    signs: None,
+    rules: RULES,
     views: VIEWS,
+    ..Expert::BASE
 };

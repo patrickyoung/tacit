@@ -1,7 +1,7 @@
 //! The investigator: talk about something that went wrong becomes a root-cause analysis: the
 //! problem, its causes by family, the causes behind those, and what to do so it does not
 //! happen again. A definition only: the loop that runs it is `super::turn`.
-use super::{Attr, Expert, Family, Finding, Kind, Reads, View, asked, finding, ids, lacking, of};
+use super::{Attr, Expert, Family, Finding, Kind, Reads, Rule, View, Wants, lacking, of};
 use crate::artifact::Artifact;
 use crate::model::Session;
 
@@ -100,43 +100,45 @@ const BUILDER: &str = concat!(
 const GROUNDING: &str = "The problem, its causes and the evidence come only from what was said; a note may give the families causes of this kind are sorted into, and the fixes a procedure already calls for.";
 
 /// What an investigator would not sign: an analysis with no problem at its head, a family
-/// with no cause, more than one problem, and an analysis that changes nothing.
+/// with no cause, and more than one problem.
+const RULES: &[Rule] = &[
+    Rule {
+        strain: "no_problem",
+        kinds: &["problem"],
+        wants: Wants::Any,
+        asked: false,
+        says: "Nothing says what went wrong",
+        advice: "Add the problem at the top, as it was said, and put the rest under it.",
+    },
+    Rule {
+        strain: "bare_category",
+        kinds: &["category"],
+        wants: Wants::Holds(1),
+        asked: true,
+        says: "These categories hold no cause",
+        advice: "Remove each, unless a cause of that family was said.",
+    },
+    Rule {
+        strain: "several",
+        kinds: &["problem"],
+        wants: Wants::One,
+        asked: false,
+        says: "There is more than one problem here",
+        advice: "Keep the one the talk is about; make the others causes of it, or leave them out.",
+    },
+];
+/// And an analysis that changes nothing: causes found, no fix, and nobody asked.
 fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
-    let unasked = artifact.questions.is_empty();
-    let headless = !artifact.nodes.is_empty() && of(artifact, "problem").next().is_none();
-    let bare = of(artifact, "category").filter(|node| {
-        artifact.children(Some(&node.id)).next().is_none() && !asked(artifact, node)
-    });
-    let several = of(artifact, "problem").skip(1);
     let caused = of(artifact, "cause").next().is_some();
+    let unasked = artifact.questions.is_empty();
     let unfixed = caused && unasked && of(artifact, "fix").next().is_none();
-    let found = [
-        lacking(
-            "no_problem",
-            headless,
-            "Nothing says what went wrong",
-            "Add the problem at the top, as it was said, and put the rest under it.",
-        ),
-        finding(
-            "bare_category",
-            ids(bare),
-            "These categories hold no cause",
-            "Remove each, unless a cause of that family was said.",
-        ),
-        finding(
-            "several",
-            ids(several),
-            "There is more than one problem here",
-            "Keep the one the talk is about; make the others causes of it, or leave them out.",
-        ),
-        lacking(
-            "no_fix",
-            unfixed,
-            "No fix is recorded and no question asks what will change",
-            "Add the fixes that were said, or ask what will change so it does not happen again.",
-        ),
-    ];
-    found.into_iter().flatten().collect()
+    let found = lacking(
+        "no_fix",
+        unfixed,
+        "No fix is recorded and no question asks what will change",
+        "Add the fixes that were said, or ask what will change so it does not happen again.",
+    );
+    found.into_iter().collect()
 }
 
 /// The investigator. `method` goes up when its vocabulary or its method changes.
@@ -147,10 +149,10 @@ pub static CAUSE: Expert = Expert {
     says: "Why it went wrong: a fishbone of causes, the whys behind them, and the fixes.",
     method: 1,
     kinds: KINDS,
-    links: &[],
     builder: BUILDER,
     grounding: GROUNDING,
+    rules: RULES,
     checks,
-    signs: None,
     views: VIEWS,
+    ..Expert::BASE
 };

@@ -139,10 +139,9 @@ pub static DECISION: Expert = Expert {
     says: "A choice laid out: the options, and what speaks for and against each.",
     method: 1,
     kinds: KINDS,
-    links: &[],
     builder: BUILDER,
     grounding: GROUNDING,
     checks,
-    signs: None,
     views: VIEWS,
+    ..Expert::BASE
 };

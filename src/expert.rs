@@ -29,6 +29,7 @@ pub mod planner;
 pub mod process;
 pub mod prompt;
 pub mod retro;
+pub mod roadmap;
 pub mod swot;
 pub mod turn;
 pub mod wire;
@@ -59,13 +60,48 @@ pub struct Expert {
     /// A note gives every expert the shape of the work (`prompt::system`); what of the
     /// vocabulary a note may fill in, and what only the speakers can say, differs.
     pub grounding: &'static str,
-    /// What the method finds wanting in an artifact.
+    /// What the method finds wanting in an artifact, said as data.
+    pub rules: &'static [Rule],
+    /// What it finds wanting that a rule cannot say. Its findings follow the rules'.
     pub checks: fn(&Artifact, &Session) -> Vec<Finding>,
     /// Who signs the artifact off where the method has them say how sure they are: a kind,
     /// and the attribute each holds that in as a whole number. It is kept with the agreement.
     pub signs: Option<(&'static str, &'static str)>,
     /// Its outputs: a layout family, and what of the vocabulary fills it.
     pub views: &'static [View],
+}
+/// Something the method finds wanting, as data: what every node of some kinds must have, or
+/// how many of them there may be. What that cannot say is a function (`Expert::checks`).
+pub struct Rule {
+    /// What kind of trouble: `no_owner`.
+    pub strain: &'static str,
+    /// The kinds it is held to.
+    pub kinds: &'static [&'static str],
+    pub wants: Wants,
+    /// Whether a question lets it pass: one about the node or, where the rule counts the
+    /// nodes there are, any question at all. A question is the expert asking for what lacks.
+    pub asked: bool,
+    /// What it says of the nodes it names, or of the artifact where it names none.
+    pub says: &'static str,
+    pub advice: &'static str,
+}
+/// What a rule holds its kinds to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    /// Each holds this attribute.
+    Attr(&'static str),
+    /// Each sits under something.
+    Parent,
+    /// Each has at least this many nodes straight under it.
+    Holds(usize),
+    /// A link of this kind runs from each.
+    From(&'static str),
+    /// A link of this kind runs to each.
+    To(&'static str),
+    /// There is at least one, in an artifact that holds anything.
+    Any,
+    /// There is no more than one.
+    One,
 }
 /// A kind of node.
 pub struct Kind {
@@ -241,6 +277,54 @@ fn lacking(strain: &'static str, lacks: bool, says: &str, advice: &'static str) 
 fn ids<'a>(nodes: impl Iterator<Item = &'a Node>) -> Vec<String> {
     nodes.map(|node| node.id.clone()).collect()
 }
+/// The cards of a matrix that lie in a column before what they wait for, where no question
+/// asks about either of the two.
+fn ahead(artifact: &Artifact, board: &crate::output::Matrix) -> Vec<String> {
+    let open = |node: &Node| !asked(artifact, node);
+    let mut early: Vec<String> = vec![];
+    for thread in board.threads.iter().filter(|thread| thread.early) {
+        if open(thread.to) && open(thread.from) && !early.contains(&thread.to.id) {
+            early.push(thread.to.id.clone());
+        }
+    }
+    early
+}
+/// The checks of a definition whose rules say all of it.
+fn none(_artifact: &Artifact, _session: &Session) -> Vec<Finding> {
+    vec![]
+}
+impl Rule {
+    /// What the rule finds wanting in an artifact.
+    fn find(&self, artifact: &Artifact) -> Option<Finding> {
+        let held = |node: &&Node| self.kinds.contains(&node.kind.as_str());
+        let held = || artifact.nodes.iter().filter(held);
+        let linked = |kind: &str, node: &Node, to: bool| {
+            let mut links = artifact.links.iter().filter(|link| link.kind == kind);
+            links.any(|link| *if to { &link.to } else { &link.from } == node.id)
+        };
+        let has = |node: &Node| match self.wants {
+            Wants::Attr(name) => node.attrs.contains_key(name),
+            Wants::Parent => node.parent.is_some(),
+            Wants::Holds(least) => artifact.children(Some(&node.id)).count() >= least,
+            Wants::From(kind) => linked(kind, node, false),
+            Wants::To(kind) => linked(kind, node, true),
+            Wants::Any | Wants::One => true,
+        };
+        match self.wants {
+            Wants::Any => {
+                let quiet = self.asked && !artifact.questions.is_empty();
+                let lacks = !artifact.nodes.is_empty() && held().next().is_none() && !quiet;
+                lacking(self.strain, lacks, self.says, self.advice)
+            }
+            Wants::One => finding(self.strain, ids(held().skip(1)), self.says, self.advice),
+            _ => {
+                let passed = |node: &Node| self.asked && asked(artifact, node);
+                let short = held().filter(|node| !has(node) && !passed(node));
+                finding(self.strain, ids(short), self.says, self.advice)
+            }
+        }
+    }
+}
 
 /// A whole number as an attribute holds it: digits and nothing else.
 pub fn count(value: &str) -> Option<u32> {
@@ -252,6 +336,7 @@ pub fn count(value: &str) -> Option<u32> {
 pub static ALL: &[&Expert] = &[
     &planner::PLANNER,
     &increment::INCREMENT,
+    &roadmap::ROADMAP,
     &process::DESIGNER,
     &minutes::MINUTES,
     &decision::DECISION,
@@ -355,6 +440,23 @@ impl Kind {
     }
 }
 impl Expert {
+    /// What a definition starts from: one says what it has, and `..Expert::BASE` says the
+    /// rest. A part every expert needs is empty here, and `check` refuses it empty.
+    pub const BASE: Expert = Expert {
+        id: "",
+        artifact: "",
+        name: "",
+        says: "",
+        method: 1,
+        kinds: &[],
+        links: &[],
+        builder: "",
+        grounding: "",
+        rules: &[],
+        checks: none,
+        signs: None,
+        views: &[],
+    };
     /// "The planner", as its errors name it.
     pub fn who(&self) -> String {
         format!("The {}", self.id.replace('-', " "))
@@ -442,6 +544,16 @@ impl Expert {
         };
         artifact::slug("Expert", self.id)?;
         artifact::slug("Artifact", self.artifact)?;
+        // A definition that starts from the base says every part an expert is known by.
+        let said = [
+            ("name", self.name),
+            ("line of what it is for", self.says),
+            ("method", self.builder),
+            ("rule for notes", self.grounding),
+        ];
+        if let Some((part, _)) = said.iter().find(|(_, text)| text.trim().is_empty()) {
+            return Err(format!("The expert {} has no {part}", self.id));
+        }
         let kind = |name: &str| self.known(name).map(|_| ());
         let attr = |name: &str| {
             let held = self.kinds.iter().any(|kind| kind.attr(name).is_some());
@@ -605,6 +717,38 @@ impl Expert {
             let counted = |attr: &&Attr| attr.name == sure && matches!(attr.reads, Reads::Count);
             if !self.known(signer)?.attrs.iter().any(|attr| counted(&attr)) {
                 return Err(format!("No {signer} holds {sure} as a whole number"));
+            }
+        }
+        // A rule is held to kinds that could meet it.
+        let mut strains = BTreeSet::new();
+        for rule in self.rules {
+            word(rule.strain)?;
+            if !strains.insert(rule.strain) {
+                return Err(format!("The rule {} is given twice", rule.strain));
+            }
+            if rule.kinds.is_empty() || rule.says.is_empty() || rule.advice.is_empty() {
+                return Err(format!("The rule {} leaves a part out", rule.strain));
+            }
+            for name in rule.kinds {
+                let held = self.known(name)?;
+                let under = |kind: &Kind| kind.under.contains(name);
+                // A link of the kind a rule names can run from, or to, each kind it is held to.
+                let ends = |named: &str, to: bool| {
+                    let end = |link: &LinkKind| if to { link.to } else { link.from };
+                    let mut links = self.links.iter().filter(|link| link.name == named);
+                    links.any(|link| end(link).contains(name))
+                };
+                let met = match rule.wants {
+                    Wants::Attr(attr) => held.attr(attr).is_some(),
+                    Wants::Parent => !held.under.is_empty(),
+                    Wants::Holds(least) => least > 0 && self.kinds.iter().any(under),
+                    Wants::From(named) => ends(named, false),
+                    Wants::To(named) => ends(named, true),
+                    Wants::Any | Wants::One => true,
+                };
+                if !met {
+                    return Err(format!("No {name} could meet the rule {}", rule.strain));
+                }
             }
         }
         // A word an attribute may hold is spelled as the journal spells words.
@@ -1058,6 +1202,7 @@ pub fn findings(expert: &Expert, artifact: &Artifact, session: &Session) -> Vec<
             advice: "Cite what else each rests on, or remove it if nothing does.",
         });
     }
+    found.extend(expert.rules.iter().filter_map(|rule| rule.find(artifact)));
     found.extend((expert.checks)(artifact, session));
     found
 }
@@ -1121,6 +1266,79 @@ mod tests {
         let ends = "The link then joins no two boxes";
         assert_eq!(bound(&["trigger"], "then"), Err(ends.into()));
         assert_eq!(bound(&["outcome", "stage"], "then"), Err(ends.into()));
+    }
+    #[test]
+    fn a_rule_is_held_to_kinds_that_could_meet_it() {
+        let rule = |strain, kinds, wants| Rule {
+            strain,
+            kinds,
+            wants,
+            asked: true,
+            says: "These lack it",
+            advice: "Give it.",
+        };
+        let held = |rules: Vec<Rule>| {
+            Expert {
+                rules: Vec::leak(rules),
+                ..roadmap::ROADMAP
+            }
+            .check()
+        };
+        let ruled = |kinds, wants| held(vec![rule("lacks", kinds, wants)]);
+        let able: &[&str] = &["capability"];
+        let outcome: &[&str] = &["outcome"];
+        for wants in [
+            Wants::Attr("serves"),
+            Wants::Parent,
+            Wants::From("planned_for"),
+            Wants::To("depends_on"),
+            Wants::Any,
+            Wants::One,
+        ] {
+            assert_eq!(ruled(able, wants), Ok(()), "{wants:?}");
+        }
+        assert_eq!(ruled(outcome, Wants::Holds(1)), Ok(()));
+        // A capability has no measure, nothing sits under it and no plan runs to it; an outcome
+        // sits under nothing and is planned for nothing; and nothing is short of holding none.
+        let never = |kind: &str| Err(format!("No {kind} could meet the rule lacks"));
+        assert_eq!(ruled(able, Wants::Attr("measure")), never("capability"));
+        assert_eq!(ruled(able, Wants::Holds(1)), never("capability"));
+        assert_eq!(ruled(able, Wants::To("planned_for")), never("capability"));
+        assert_eq!(ruled(outcome, Wants::Parent), never("outcome"));
+        assert_eq!(ruled(outcome, Wants::From("planned_for")), never("outcome"));
+        assert_eq!(ruled(outcome, Wants::Holds(0)), never("outcome"));
+        let kind =
+            "There is no kind task; the kinds are horizon, outcome, capability and exclusion";
+        assert_eq!(ruled(&["task"], Wants::Any), Err(kind.into()));
+        let twice = vec![
+            rule("lacks", able, Wants::Parent),
+            rule("lacks", outcome, Wants::Any),
+        ];
+        assert_eq!(held(twice), Err("The rule lacks is given twice".into()));
+        let part = Err("The rule lacks leaves a part out".into());
+        assert_eq!(ruled(&[], Wants::Any), part);
+        let unsaid = Rule {
+            advice: "",
+            ..rule("lacks", able, Wants::Parent)
+        };
+        assert_eq!(held(vec![unsaid]), part);
+        assert!(held(vec![rule("lacks it", able, Wants::Parent)]).is_err());
+    }
+    #[test]
+    fn a_definition_says_every_part_an_expert_is_known_by() {
+        let method = Expert {
+            builder: " ",
+            ..roadmap::ROADMAP
+        };
+        let lacks = "The expert roadmapper has no method";
+        assert_eq!(method.check(), Err(lacks.into()));
+        let notes = Expert {
+            grounding: "",
+            ..roadmap::ROADMAP
+        };
+        let lacks = "The expert roadmapper has no rule for notes";
+        assert_eq!(notes.check(), Err(lacks.into()));
+        assert!(Expert::BASE.check().is_err());
     }
     #[test]
     fn no_attribute_is_named_like_a_part_every_node_has() {

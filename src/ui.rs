@@ -1,4 +1,5 @@
 mod artifact;
+pub use artifact::{MADE, Scene};
 mod kit;
 mod room;
 mod workspace;
@@ -11175,28 +11176,23 @@ mod tests {
     }
     #[test]
     fn every_view_of_every_artifact_keeps_inside_its_page_at_any_width() {
-        type Scene = (&'static str, fn() -> State);
-        let scenes: [Scene; 11] = [
-            ("planner", State::plan_demo),
-            ("increment-planner", State::increment_demo),
-            ("process-designer", State::process_demo),
-            ("minute-taker", State::minutes_demo),
-            ("decision-analyst", State::decision_demo),
-            ("strategist", State::swot_demo),
-            ("venture-analyst", State::canvas_demo),
-            ("facilitator", State::retro_demo),
-            ("investigator", State::causes_demo),
-            ("architect", State::architecture_demo),
-            ("writer", State::brief_demo),
-        ];
-        // Every expert there is has a scene here: a new one is shown, or this says so.
-        let shown: Vec<&str> = scenes.iter().map(|(id, _)| *id).collect();
-        let all: Vec<&str> = tacit::expert::ALL.iter().map(|each| each.id).collect();
+        let scene = |build: fn(&mut State)| {
+            let mut state = State::plan_demo();
+            build(&mut state);
+            state
+        };
+        // Every expert there is has a scene: a new one is shown, or this says so.
+        let reads = |state: State| state.reading_artifact().map(|open| open.id);
+        let shown: Vec<_> = MADE.iter().map(|(_, build)| reads(scene(*build))).collect();
+        let all: Vec<_> = tacit::expert::ALL
+            .iter()
+            .map(|each| Some(each.id))
+            .collect();
         assert_eq!(shown, all);
-        for (id, scene) in scenes {
+        for (id, build) in tacit::expert::ALL.iter().map(|each| each.id).zip(MADE) {
             let expert = tacit::expert::find(id).unwrap();
             for window in [(820.0, 640.0), (1280.0, 900.0)] {
-                let mut rt = staged(scene(), window);
+                let mut rt = staged(scene(build.1), window);
                 assert_eq!(rt.state.reading_artifact().map(|open| open.id), Some(id));
                 // The review is read too, wherever this width puts it.
                 rt.state.fold_review(true);

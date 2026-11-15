@@ -1,11 +1,7 @@
 //! The facilitator: a team's talk about how the work went becomes a retrospective: what went
 //! well, what got in the way, what to try, and what was agreed. A definition only: the loop
 //! that runs it is `super::turn`.
-use super::{
-    Attr, Cell, Expert, Family, Finding, Kind, LinkKind, Reads, View, asked, finding, ids, of,
-};
-use crate::artifact::Artifact;
-use crate::model::Session;
+use super::{Attr, Cell, Expert, Family, Kind, LinkKind, Reads, Rule, View, Wants};
 
 const OWNER: Attr = Attr {
     name: "owner",
@@ -101,30 +97,24 @@ const GROUNDING: &str = "What went well, what hurt and what was agreed come only
 
 /// What a facilitator would not close on: a pain nothing addresses and an action nobody took
 /// on, with nobody asked.
-fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
-    let addressed = |id: &str| {
-        let fixes = |link: &&crate::artifact::Link| link.kind == "addresses" && link.to == id;
-        artifact.links.iter().any(|link| fixes(&link))
-    };
-    let open = of(artifact, "pain").filter(|node| !addressed(&node.id) && !asked(artifact, node));
-    let unowned = of(artifact, "action")
-        .filter(|node| !node.attrs.contains_key("owner") && !asked(artifact, node));
-    let found = [
-        finding(
-            "unaddressed",
-            ids(open),
-            "Nothing addresses these pains and no question asks what to do about them",
-            "Link what was said to fix each, or ask what the team will do in one question about all of them.",
-        ),
-        finding(
-            "no_owner",
-            ids(unowned),
-            "These actions have no owner and no question asks who",
-            "Give each the owner that was said, or ask who takes them in one question about all of them.",
-        ),
-    ];
-    found.into_iter().flatten().collect()
-}
+const RULES: &[Rule] = &[
+    Rule {
+        strain: "unaddressed",
+        kinds: &["pain"],
+        wants: Wants::To("addresses"),
+        asked: true,
+        says: "Nothing addresses these pains and no question asks what to do about them",
+        advice: "Link what was said to fix each, or ask what the team will do in one question about all of them.",
+    },
+    Rule {
+        strain: "no_owner",
+        kinds: &["action"],
+        wants: Wants::Attr("owner"),
+        asked: true,
+        says: "These actions have no owner and no question asks who",
+        advice: "Give each the owner that was said, or ask who takes them in one question about all of them.",
+    },
+];
 
 /// The facilitator. `method` goes up when its vocabulary or its method changes.
 pub static RETRO: Expert = Expert {
@@ -137,7 +127,7 @@ pub static RETRO: Expert = Expert {
     links: LINKS,
     builder: BUILDER,
     grounding: GROUNDING,
-    checks,
-    signs: None,
+    rules: RULES,
     views: VIEWS,
+    ..Expert::BASE
 };

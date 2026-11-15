@@ -4341,6 +4341,7 @@ fn every_expert_is_offered_in_its_place_and_keeps_an_artifact_of_its_own() {
         [
             ("planner", "plan"),
             ("increment-planner", "increment"),
+            ("roadmapper", "roadmap"),
             ("process-designer", "process"),
             ("minute-taker", "minutes"),
             ("decision-analyst", "decision"),
@@ -5942,4 +5943,150 @@ fn every_team_votes_once_one_has_and_a_low_vote_is_not_passed_over() {
     ]);
     let reads = "Agreed with 1 thing to mend.";
     assert_eq!(expert::signed(&PLANNER, &wanting, &said), reads);
+}
+
+fn plans(from: &str, to: &str) -> Op {
+    link(from, to, "planned_for", "")
+}
+fn drops(from: &str, to: &str) -> Op {
+    Op::Unlink {
+        from: from.into(),
+        to: to.into(),
+        kind: "planned_for".into(),
+    }
+}
+/// A capability, named as its id is.
+fn able(id: &str, under: Option<&str>) -> Op {
+    add(id, "capability", id, under, &[1])
+}
+/// A roadmap its expert finds nothing wanting in: two outcomes that say how they are measured,
+/// three horizons, and four capabilities over them, one of which waits for another.
+fn road() -> Vec<Op> {
+    let outcome = |id: &str, name: &str| {
+        let measured = [("measure", "Counted each month")];
+        with(&measured, node(id, "outcome", name, None, &[1]))
+    };
+    vec![
+        add("now", "horizon", "Now", None, &[]),
+        add("next", "horizon", "Next", None, &[]),
+        add("later", "horizon", "Later", None, &[]),
+        outcome("paid", "Freelancers get paid faster"),
+        outcome("admin", "Invoicing takes an hour a month"),
+        able("card", Some("paid")),
+        able("split", Some("paid")),
+        able("repeat", Some("admin")),
+        able("tax", Some("admin")),
+        plans("card", "now"),
+        plans("split", "next"),
+        plans("repeat", "next"),
+        plans("tax", "later"),
+        depends("split", "card"),
+    ]
+}
+/// What the roadmapper finds wanting in the road after these edits more.
+fn drives(more: &[Op]) -> Vec<String> {
+    use expert::roadmap::ROADMAP;
+    wants(&ROADMAP, &[road(), more.to_vec()].concat())
+}
+
+#[test]
+fn a_capability_serves_an_outcome_that_says_how_it_is_measured() {
+    assert_eq!(drives(&[]), NOTHING);
+    // A capability that serves nothing that was said is found, until it is asked about or
+    // moved under what it serves.
+    let loose = [able("currency", None), plans("currency", "later")];
+    assert_eq!(drives(&loose), ["no_outcome: currency"]);
+    let what = ask("what", &["currency"], "What is it for?", &[1]);
+    assert_eq!(drives(&[loose.to_vec(), vec![what]].concat()), NOTHING);
+    let serves = moved("currency", Some("admin"));
+    assert_eq!(drives(&[loose.to_vec(), vec![serves]].concat()), NOTHING);
+    // An outcome nothing serves, and one nobody can measure.
+    let bare = [add("trust", "outcome", "Accountants trust it", None, &[1])];
+    assert_eq!(drives(&bare), ["no_capability: trust", "no_measure: trust"]);
+    let served = [able("books", Some("trust")), plans("books", "next")];
+    let served = [bare.to_vec(), served.to_vec()].concat();
+    assert_eq!(drives(&served), ["no_measure: trust"]);
+    let measured = set("trust", &[("measure", "Referrals a quarter")]);
+    assert_eq!(drives(&[served.clone(), vec![measured]].concat()), NOTHING);
+    let how = ask("how", &["trust"], "How will we know?", &[1]);
+    assert_eq!(drives(&[bare.to_vec(), vec![how]].concat()), NOTHING);
+}
+
+#[test]
+fn a_capability_is_planned_for_a_horizon_and_what_is_ruled_out_for_none() {
+    use expert::roadmap::ROADMAP;
+    let unplanned = [able("export", Some("admin"))];
+    assert_eq!(drives(&unplanned), ["no_horizon: export"]);
+    let when = ask("when", &["export"], "How soon is it wanted?", &[1]);
+    assert_eq!(drives(&[unplanned.to_vec(), vec![when]].concat()), NOTHING);
+    let later = plans("export", "later");
+    assert_eq!(drives(&[unplanned.to_vec(), vec![later]].concat()), NOTHING);
+    // What the product will not do wants neither an outcome nor a horizon, and takes none.
+    let out = [add("payroll", "exclusion", "No payroll", None, &[1])];
+    assert_eq!(drives(&out), NOTHING);
+    let made = keeps(&ROADMAP, &[road(), out.to_vec()].concat());
+    let said = talk(&["What was said."]);
+    let outcome = tries(&ROADMAP, &made, &said, &[plans("payroll", "later")]);
+    assert_eq!(reasons(&outcome).len(), 1);
+}
+
+#[test]
+fn a_capability_is_planned_no_earlier_than_what_it_needs() {
+    // Paying in parts builds on paying by card, which would only come after it.
+    let early = [drops("card", "now"), plans("card", "later")];
+    assert_eq!(drives(&early), ["early: split"]);
+    for about in ["split", "card"] {
+        let which = ask("which", &[about], "Which of the two moves?", &[1]);
+        let asked = [early.to_vec(), vec![which]].concat();
+        assert_eq!(drives(&asked), NOTHING, "{about}");
+    }
+}
+
+#[test]
+fn the_nearest_horizon_does_not_hold_most_of_the_roadmap() {
+    use expert::roadmap::ROADMAP;
+    let soon = |id: &str| [able(id, Some("admin")), plans(id, "now")];
+    // Three of six are not most of them; four of seven are.
+    let half = [soon("remind"), soon("export")].concat();
+    assert_eq!(drives(&half), NOTHING);
+    let most = [half.clone(), soon("search").to_vec()].concat();
+    assert_eq!(drives(&most), ["crowded: "]);
+    let crowded = keeps(&ROADMAP, &[road(), most.clone()].concat());
+    let found = expert::findings(&ROADMAP, &crowded, &talk(&["What was said."]));
+    let says = "Now holds 4 of the 7 capabilities that are planned.";
+    assert_eq!(found[0].fact, says);
+    assert!(found[0].advice.starts_with("Do not move a capability"));
+    // What comes first is the team's to say: once asked of the horizon, it is not found.
+    let first = ask("first", &["now"], "What comes first?", &[1]);
+    assert_eq!(drives(&[most, vec![first]].concat()), NOTHING);
+    // A roadmap of a few capabilities is not crowded, nor is one with a single horizon.
+    let few = [drops("split", "next"), plans("split", "now")];
+    let few = [
+        few.to_vec(),
+        vec![drops("repeat", "next"), plans("repeat", "now")],
+    ]
+    .concat();
+    assert_eq!(drives(&few), NOTHING);
+    let mut one = vec![
+        add("now", "horizon", "This year", None, &[]),
+        with(
+            &[("measure", "Counted each month")],
+            node("paid", "outcome", "Paid faster", None, &[1]),
+        ),
+    ];
+    for id in ["card", "split", "repeat", "tax", "remind"] {
+        one.extend([able(id, Some("paid")), plans(id, "now")]);
+    }
+    assert_eq!(wants(&ROADMAP, &one), NOTHING);
+}
+
+#[test]
+fn what_the_team_is_unsure_of_is_asked_about_before_it_is_planned_nearest() {
+    let unsure = [set("card", &[("confidence", "low")])];
+    assert_eq!(drives(&unsure), ["unsure: card"]);
+    let sure = ask("sure", &["card"], "What would make us sure?", &[1]);
+    assert_eq!(drives(&[unsure.to_vec(), vec![sure]].concat()), NOTHING);
+    // Half sure is sure enough, and a doubt about what is far off can wait.
+    assert_eq!(drives(&[set("card", &[("confidence", "medium")])]), NOTHING);
+    assert_eq!(drives(&[set("tax", &[("confidence", "low")])]), NOTHING);
 }

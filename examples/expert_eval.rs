@@ -9,9 +9,11 @@
 //!
 //! The planner and the process designer have evals of their own, with talks made to try them
 //! harder. This one is how a new expert is first looked at, and how all of them are counted:
-//! `expert=all` builds every expert's artifact and says how many met every check. The
-//! increment planner is not among them: neither meeting is a planning event, with teams,
-//! iterations and a vote, so it is measured on a talk of its own (`increment_eval.rs`).
+//! `expert=all` builds the artifact of every expert a meeting holds something for and says
+//! how many met every check. The increment planner and the roadmapper are not among them:
+//! neither meeting is a planning event, with teams, iterations and a vote, or a talk about
+//! where a product goes, so each is measured on a talk of its own (`increment_eval.rs`,
+//! `roadmap_eval.rs`).
 //!
 //! It spends OpenRouter credits, so keep runs few:
 //!   cargo run --release --example expert_eval -- expert=facilitator|all [talk=launch]
@@ -116,12 +118,9 @@ fn asked() -> Result<Vec<&'static Expert>, String> {
     let named = std::env::args().find_map(|arg| arg.strip_prefix("expert=").map(str::to_owned));
     match named.ok_or_else(usage)?.as_str() {
         "all" => {
-            let apart = expert::increment::INCREMENT.id;
-            Ok(expert::ALL
-                .iter()
-                .copied()
-                .filter(|each| each.id != apart)
-                .collect())
+            // An expert neither meeting holds anything for is measured on a talk of its own.
+            let held = |each: &&Expert| talks::ALL.iter().any(|talk| !needs(talk, each).is_empty());
+            Ok(expert::ALL.iter().copied().filter(held).collect())
         }
         id => Ok(vec![expert::find(id).ok_or_else(usage)?]),
     }

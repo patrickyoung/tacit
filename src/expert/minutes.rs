@@ -1,9 +1,7 @@
 //! The minute taker: a meeting's talk becomes its minutes: what was decided, who took what
 //! on and by when, and what was said that is worth keeping. A definition only: the loop that
 //! runs it is `super::turn`, and the views that draw it are written once for each family.
-use super::{Attr, Expert, Family, Finding, Kind, Reads, View, asked, finding, ids, of};
-use crate::artifact::Artifact;
-use crate::model::Session;
+use super::{Attr, Expert, Family, Kind, Reads, Rule, View, Wants};
 
 const OWNER: Attr = Attr {
     name: "owner",
@@ -99,26 +97,24 @@ const GROUNDING: &str = "Decisions, owners and dates come only from what was sai
 
 /// What a minute taker would not send round: an action nobody took on and nobody was asked
 /// about, and a topic that gathers nothing.
-fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
-    let unowned = of(artifact, "action")
-        .filter(|node| !node.attrs.contains_key("owner") && !asked(artifact, node));
-    let thin = of(artifact, "topic").filter(|node| artifact.children(Some(&node.id)).count() < 2);
-    let found = [
-        finding(
-            "no_owner",
-            ids(unowned),
-            "These actions have no owner and no question asks who",
-            "Give each the owner that was said, or ask who takes them in one question about all of them.",
-        ),
-        finding(
-            "thin_topic",
-            ids(thin),
-            "These topics gather fewer than two things",
-            "Move what a topic holds up and remove the topic, unless more was said about it.",
-        ),
-    ];
-    found.into_iter().flatten().collect()
-}
+const RULES: &[Rule] = &[
+    Rule {
+        strain: "no_owner",
+        kinds: &["action"],
+        wants: Wants::Attr("owner"),
+        asked: true,
+        says: "These actions have no owner and no question asks who",
+        advice: "Give each the owner that was said, or ask who takes them in one question about all of them.",
+    },
+    Rule {
+        strain: "thin_topic",
+        kinds: &["topic"],
+        wants: Wants::Holds(2),
+        asked: false,
+        says: "These topics gather fewer than two things",
+        advice: "Move what a topic holds up and remove the topic, unless more was said about it.",
+    },
+];
 
 /// The minute taker. `method` goes up when its vocabulary or its method changes.
 pub static MINUTES: Expert = Expert {
@@ -128,10 +124,9 @@ pub static MINUTES: Expert = Expert {
     says: "What was decided, who took what on, and what was left open.",
     method: 1,
     kinds: KINDS,
-    links: &[],
     builder: BUILDER,
     grounding: GROUNDING,
-    checks,
-    signs: None,
+    rules: RULES,
     views: VIEWS,
+    ..Expert::BASE
 };

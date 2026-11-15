@@ -1,9 +1,7 @@
 //! The strategist: talk about where something stands becomes a SWOT: its strengths and
 //! weaknesses, the opportunities and threats around it, and what they said they would do
 //! about them. A definition only: the loop that runs it is `super::turn`.
-use super::{Cell, Expert, Family, Finding, Kind, View, lacking, of};
-use crate::artifact::Artifact;
-use crate::model::Session;
+use super::{Cell, Expert, Family, Kind, Rule, View, Wants};
 
 const fn kind(name: &'static str, says: &'static str) -> Kind {
     Kind {
@@ -88,38 +86,42 @@ const GROUNDING: &str = "What is a strength, a weakness, an opportunity or a thr
 
 /// What a strategist would not hand over: a side of the four with nothing on it, and nobody
 /// asked.
-fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
-    let unasked = artifact.questions.is_empty() && !artifact.nodes.is_empty();
-    let none = |kind| of(artifact, kind).next().is_none() && unasked;
-    let advice = "Add what was said that belongs there, or ask what belongs there in one question.";
-    let found = [
-        lacking(
-            "no_strengths",
-            none("strength"),
-            "No strength is recorded and no question asks",
-            advice,
-        ),
-        lacking(
-            "no_weaknesses",
-            none("weakness"),
-            "No weakness is recorded and no question asks",
-            advice,
-        ),
-        lacking(
-            "no_opportunities",
-            none("opportunity"),
-            "No opportunity is recorded and no question asks",
-            advice,
-        ),
-        lacking(
-            "no_threats",
-            none("threat"),
-            "No threat is recorded and no question asks",
-            advice,
-        ),
-    ];
-    found.into_iter().flatten().collect()
-}
+const ADD: &str =
+    "Add what was said that belongs there, or ask what belongs there in one question.";
+const RULES: &[Rule] = &[
+    Rule {
+        strain: "no_strengths",
+        kinds: &["strength"],
+        wants: Wants::Any,
+        asked: true,
+        says: "No strength is recorded and no question asks",
+        advice: ADD,
+    },
+    Rule {
+        strain: "no_weaknesses",
+        kinds: &["weakness"],
+        wants: Wants::Any,
+        asked: true,
+        says: "No weakness is recorded and no question asks",
+        advice: ADD,
+    },
+    Rule {
+        strain: "no_opportunities",
+        kinds: &["opportunity"],
+        wants: Wants::Any,
+        asked: true,
+        says: "No opportunity is recorded and no question asks",
+        advice: ADD,
+    },
+    Rule {
+        strain: "no_threats",
+        kinds: &["threat"],
+        wants: Wants::Any,
+        asked: true,
+        says: "No threat is recorded and no question asks",
+        advice: ADD,
+    },
+];
 
 /// The strategist. `method` goes up when its vocabulary or its method changes.
 pub static SWOT: Expert = Expert {
@@ -129,10 +131,9 @@ pub static SWOT: Expert = Expert {
     says: "Strengths, weaknesses, opportunities and threats, sorted from what was said.",
     method: 1,
     kinds: KINDS,
-    links: &[],
     builder: BUILDER,
     grounding: GROUNDING,
-    checks,
-    signs: None,
+    rules: RULES,
     views: VIEWS,
+    ..Expert::BASE
 };

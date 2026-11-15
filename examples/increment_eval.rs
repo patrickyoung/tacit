@@ -22,7 +22,6 @@ use eval::{Check, Eval, attr, cites, clean, has, named};
 use tacit::artifact::{Artifact, Node};
 use tacit::expert::{self, increment::INCREMENT};
 use tacit::knowledge::{Library, Note};
-use tacit::model::Session;
 
 /// Friday 2026-11-13: the first iteration starts on the Monday after.
 const TODAY: i64 = 20_770;
@@ -269,27 +268,12 @@ fn score(plan: &Artifact, shown: bool) -> Vec<Check> {
 
     // What the room still has to settle is on its agenda: something the expert's own checks
     // find, or a question the expert asked about it.
-    let mut session = Session::default();
-    for words in TALK {
-        session.add(words);
-    }
-    let findings = expert::findings(&INCREMENT, plan, &session);
-    let agenda = |strain: &str, node: Option<&Node>| {
-        node.is_some_and(|node| {
-            let mut asked = plan.questions.iter();
-            let mut checked = findings.iter().filter(|finding| finding.strain == strain);
-            checked.any(|finding| finding.nodes.contains(&node.id))
-                || asked.any(|question| question.about.contains(&node.id))
-        })
-    };
+    let agenda = eval::agenda(&INCREMENT, plan, &TALK);
     // A low vote is asked about by itself: a question about the team's load is another matter.
     let platform = crew("platform").copied();
     let doubted = platform.is_some_and(|team| {
         let mut asked = plan.questions.iter();
-        let mut checked = findings
-            .iter()
-            .filter(|finding| finding.strain == "low_confidence");
-        checked.any(|finding| finding.nodes.contains(&team.id))
+        agenda.finds("low_confidence", team)
             || asked.any(|question| question.about == [team.id.clone()])
     });
     let secrets = found("the secrets store");
@@ -327,15 +311,15 @@ fn score(plan: &Artifact, shown: bool) -> Vec<Check> {
         capacity,
         has(
             "the agenda holds Apple Pay landing before the API",
-            agenda("early", found("Apple Pay")),
+            agenda.holds(&["early"], &[found("Apple Pay")]),
         ),
         has(
             "the agenda holds the secrets store nobody took on",
-            agenda("not_accepted", secrets) || agenda("no_iteration", secrets),
+            agenda.holds(&["not_accepted", "no_iteration"], &[secrets]),
         ),
         has(
             "the agenda holds the risk nobody dealt with",
-            agenda("not_roamed", risk(18)),
+            agenda.holds(&["not_roamed"], &[risk(18)]),
         ),
         has("the agenda holds Platform's low vote", doubted),
     ];
@@ -345,8 +329,10 @@ fn score(plan: &Artifact, shown: bool) -> Vec<Check> {
         checks.extend([
             has(
                 "the agenda holds Platform over its capacity in iteration one",
-                agenda("over_capacity", found("the load rig"))
-                    || agenda("over_capacity", found("blue-green")),
+                agenda.holds(
+                    &["over_capacity"],
+                    &[found("the load rig"), found("blue-green")],
+                ),
             ),
             has(
                 "the capacities follow the note",

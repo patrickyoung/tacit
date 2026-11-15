@@ -33,6 +33,7 @@ mod board;
 mod catalogue;
 mod review;
 mod scenes;
+pub use scenes::{MADE, Scene};
 
 pub(super) use catalogue::view as catalogue;
 

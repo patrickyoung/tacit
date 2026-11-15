@@ -2,6 +2,28 @@
 //! photographed without a model: a short talk, and what its expert would make of it.
 use super::*;
 
+/// A scene by the name `--scene` knows it by, and what it makes of the window's state.
+pub type Scene = (&'static str, fn(&mut State));
+/// A scene for every expert there is, in the order of `expert::ALL`: what it makes, built and
+/// open. A new expert's scene is added here and nowhere else: the window lists these, and
+/// every view of each is held to its page.
+pub const MADE: &[Scene] = &[
+    ("plan", |s| *s = State::plan_demo().staffed()),
+    ("increment", |s| *s = State::increment_demo().staffed()),
+    ("roadmap", |s| *s = State::roadmap_demo().staffed()),
+    ("process", |s| *s = State::process_demo().staffed()),
+    ("minutes", |s| *s = State::minutes_demo().staffed()),
+    ("decision", |s| *s = State::decision_demo().staffed()),
+    ("swot", |s| *s = State::swot_demo().staffed()),
+    ("canvas", |s| *s = State::canvas_demo().staffed()),
+    ("retro", |s| *s = State::retro_demo().staffed()),
+    ("causes", |s| *s = State::causes_demo().staffed()),
+    ("architecture", |s| {
+        *s = State::architecture_demo().staffed()
+    }),
+    ("brief", |s| *s = State::brief_demo().staffed()),
+];
+
 impl State {
     /// A session where the talk turned to `topic` and this was said about it, a thought to a
     /// line with what the map would call it. The first of them is thought 14.
@@ -833,6 +855,142 @@ impl State {
             ops,
             note,
             "1 model call and 5210 tokens, $0.0118",
+        );
+        s
+    }
+
+    /// A product team says where an invoicing product goes: three outcomes, what people will be
+    /// able to do for each, and how soon. One capability is wanted before what it needs, one
+    /// outcome has no measure and one capability serves no outcome that was said: each is asked.
+    pub fn roadmap_demo() -> Self {
+        let mut s = Self::talked(
+            "Where invoicing goes",
+            &[
+                (
+                    "We plan in three horizons. Now is this quarter, next is the first half of next year, and later is anything after.",
+                    "Three horizons",
+                ),
+                (
+                    "The first outcome is that freelancers get paid faster. Median days to payment goes from twenty-one to ten.",
+                    "Paid faster",
+                ),
+                (
+                    "For that, clients can pay an invoice by card straight from the email, now. We are sure of that one.",
+                    "Pay by card",
+                ),
+                (
+                    "And overdue invoices chase themselves with reminders, also now.",
+                    "Reminders",
+                ),
+                (
+                    "Next, clients can pay in instalments, which builds on card payment. Late fees added by themselves is a later, and a maybe.",
+                    "Instalments, then late fees",
+                ),
+                (
+                    "Second outcome: invoicing takes under an hour a month. We ask in the quarterly survey.",
+                    "Less admin",
+                ),
+                (
+                    "Recurring invoices that send and charge themselves, now. They need a saved payment method, and that is in next.",
+                    "Recurring invoices",
+                ),
+                (
+                    "Invoices made from tracked time, next. A year's tax summary, later.",
+                    "From tracked time",
+                ),
+                (
+                    "Third, accountants recommend us to their clients. Next, an accountant can see a client's books; later they can export all their clients at once, once that access is there.",
+                    "Accountants recommend us",
+                ),
+                (
+                    "Somebody asked for invoicing in any currency. Later, probably.",
+                    "Any currency",
+                ),
+                (
+                    "We are not doing payroll. It is a regulated product of its own.",
+                    "No payroll",
+                ),
+            ],
+        );
+        let ops = serde_json::json!([
+            {"op": "title", "title": "Where invoicing goes"},
+            {"op": "add", "id": "now", "kind": "horizon", "label": "Now",
+                "attrs": {"covers": "This quarter"}, "cites": [14]},
+            {"op": "add", "id": "next", "kind": "horizon", "label": "Next",
+                "attrs": {"covers": "The first half of next year"}, "cites": [14]},
+            {"op": "add", "id": "later", "kind": "horizon", "label": "Later",
+                "attrs": {"covers": "After that"}, "cites": [14]},
+            {"op": "add", "id": "paid-faster", "kind": "outcome",
+                "label": "Freelancers get paid faster",
+                "attrs": {"measure": "Median days to payment from 21 to 10"}, "cites": [15]},
+            {"op": "add", "id": "card-pay", "kind": "capability", "parent": "paid-faster",
+                "label": "Pay an invoice by card from the email",
+                "attrs": {"serves": "Clients", "confidence": "high"}, "cites": [16]},
+            {"op": "add", "id": "reminders", "kind": "capability", "parent": "paid-faster",
+                "label": "Overdue invoices chase themselves",
+                "attrs": {"serves": "Freelancers"}, "cites": [17]},
+            {"op": "add", "id": "saved-method", "kind": "capability", "parent": "paid-faster",
+                "label": "Save a payment method",
+                "attrs": {"serves": "Clients"}, "cites": [20]},
+            {"op": "add", "id": "instalments", "kind": "capability", "parent": "paid-faster",
+                "label": "Pay in instalments",
+                "attrs": {"serves": "Clients"}, "cites": [18]},
+            {"op": "add", "id": "late-fees", "kind": "capability", "parent": "paid-faster",
+                "label": "Late fees add themselves",
+                "attrs": {"serves": "Freelancers", "confidence": "low"}, "cites": [18]},
+            {"op": "add", "id": "less-admin", "kind": "outcome",
+                "label": "Invoicing takes under an hour a month",
+                "attrs": {"measure": "The quarterly survey"}, "cites": [19]},
+            {"op": "add", "id": "recurring", "kind": "capability", "parent": "less-admin",
+                "label": "Recurring invoices send and charge themselves",
+                "attrs": {"serves": "Freelancers"}, "cites": [20]},
+            {"op": "add", "id": "from-time", "kind": "capability", "parent": "less-admin",
+                "label": "Make an invoice from tracked time",
+                "attrs": {"serves": "Freelancers"}, "cites": [21]},
+            {"op": "add", "id": "tax-summary", "kind": "capability", "parent": "less-admin",
+                "label": "See a year's tax summary",
+                "attrs": {"serves": "Freelancers"}, "cites": [21]},
+            {"op": "add", "id": "accountants", "kind": "outcome",
+                "label": "Accountants recommend us to their clients", "cites": [22]},
+            {"op": "add", "id": "books", "kind": "capability", "parent": "accountants",
+                "label": "See a client's books",
+                "attrs": {"serves": "Accountants"}, "cites": [22]},
+            {"op": "add", "id": "export-all", "kind": "capability", "parent": "accountants",
+                "label": "Export every client at once",
+                "attrs": {"serves": "Accountants"}, "cites": [22]},
+            {"op": "add", "id": "currency", "kind": "capability",
+                "label": "Invoice in any currency",
+                "attrs": {"confidence": "low"}, "cites": [23]},
+            {"op": "add", "id": "payroll", "kind": "exclusion", "label": "No payroll",
+                "attrs": {"why": "It is a regulated product of its own"}, "cites": [24]},
+            {"op": "link", "from": "card-pay", "to": "now", "kind": "planned_for"},
+            {"op": "link", "from": "reminders", "to": "now", "kind": "planned_for"},
+            {"op": "link", "from": "recurring", "to": "now", "kind": "planned_for"},
+            {"op": "link", "from": "saved-method", "to": "next", "kind": "planned_for"},
+            {"op": "link", "from": "instalments", "to": "next", "kind": "planned_for"},
+            {"op": "link", "from": "from-time", "to": "next", "kind": "planned_for"},
+            {"op": "link", "from": "books", "to": "next", "kind": "planned_for"},
+            {"op": "link", "from": "late-fees", "to": "later", "kind": "planned_for"},
+            {"op": "link", "from": "tax-summary", "to": "later", "kind": "planned_for"},
+            {"op": "link", "from": "export-all", "to": "later", "kind": "planned_for"},
+            {"op": "link", "from": "currency", "to": "later", "kind": "planned_for"},
+            {"op": "link", "from": "instalments", "to": "card-pay", "kind": "depends_on"},
+            {"op": "link", "from": "recurring", "to": "saved-method", "kind": "depends_on"},
+            {"op": "link", "from": "export-all", "to": "books", "kind": "depends_on"},
+            {"op": "ask", "id": "which-moves", "about": ["recurring", "saved-method"],
+                "text": "Recurring invoices are wanted now but need a saved payment method, which is planned for next. Which of the two moves?",
+                "cites": [20]},
+            {"op": "ask", "id": "accountants-measure", "about": ["accountants"],
+                "text": "How will we know that accountants recommend us?", "cites": [22]},
+            {"op": "ask", "id": "currency-for", "about": ["currency"],
+                "text": "Which outcome does invoicing in any currency serve?", "cites": [23]},
+        ]);
+        let note = "Laid out three outcomes, eleven capabilities over three horizons and what was ruled out.";
+        s.made(
+            &expert::roadmap::ROADMAP,
+            ops,
+            note,
+            "1 model call and 4630 tokens, $0.0104",
         );
         s
     }

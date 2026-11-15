@@ -1,7 +1,9 @@
 //! The architect: talk about how a system is or should be built becomes its architecture:
 //! the parts, where data is kept, what is outside it, what talks to what, and the rules the
 //! design must hold to. A definition only: the loop that runs it is `super::turn`.
-use super::{Attr, Expert, Family, Finding, Kind, LinkKind, Reads, View, asked, finding, ids, of};
+use super::{
+    Attr, Expert, Family, Finding, Kind, LinkKind, Reads, Rule, View, Wants, asked, finding, ids,
+};
 use crate::artifact::{Artifact, Node};
 use crate::model::Session;
 
@@ -109,8 +111,16 @@ const BUILDER: &str = concat!(
 /// A filed standard binds a design as a constraint; it does not design the system.
 const GROUNDING: &str = "The parts and what talks to what come only from what was said; a rule or a standard a note gives becomes a constraint, and a note may name the tech a part is built with.";
 
-/// What an architect would not hand over: a part nothing talks to, and a system that groups
-/// fewer than two parts.
+/// What an architect would not hand over: a system that groups fewer than two parts.
+const RULES: &[Rule] = &[Rule {
+    strain: "thin_system",
+    kinds: &["system"],
+    wants: Wants::Holds(2),
+    asked: false,
+    says: "These systems group fewer than two parts",
+    advice: "Move what a system holds up and remove the system, unless more of it was said.",
+}];
+/// And a part nothing talks to, where there is more than one part and nobody was asked.
 fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
     let part = |node: &&Node| matches!(node.kind.as_str(), "component" | "store" | "external");
     let parts = artifact.nodes.iter().filter(part).count();
@@ -125,22 +135,13 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
         .iter()
         .filter(part)
         .filter(|node| parts > 1 && !joined(&node.id) && !asked(artifact, node));
-    let thin = of(artifact, "system").filter(|node| artifact.children(Some(&node.id)).count() < 2);
-    let found = [
-        finding(
-            "alone",
-            ids(alone),
-            "Nothing uses these parts and they use nothing, and no question asks",
-            "Link each as it was said to be used, or ask what talks to them in one question about all of them.",
-        ),
-        finding(
-            "thin_system",
-            ids(thin),
-            "These systems group fewer than two parts",
-            "Move what a system holds up and remove the system, unless more of it was said.",
-        ),
-    ];
-    found.into_iter().flatten().collect()
+    let found = finding(
+        "alone",
+        ids(alone),
+        "Nothing uses these parts and they use nothing, and no question asks",
+        "Link each as it was said to be used, or ask what talks to them in one question about all of them.",
+    );
+    found.into_iter().collect()
 }
 
 /// The architect. `method` goes up when its vocabulary or its method changes.
@@ -154,7 +155,8 @@ pub static ARCHITECT: Expert = Expert {
     links: LINKS,
     builder: BUILDER,
     grounding: GROUNDING,
+    rules: RULES,
     checks,
-    signs: None,
     views: VIEWS,
+    ..Expert::BASE
 };

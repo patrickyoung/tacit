@@ -1,6 +1,6 @@
 # Artifacts: one conversation, many outputs
 
-Status: design settled 2026-11-13. All sixteen steps of the build order are built: eleven
+Status: design settled 2026-11-13. All eighteen steps of the build order are built: twelve
 experts, nine layout families, the page of what could be made, the expert's review, a
 second reader of what an expert builds, experts that read each other's work, and the
 user's agreement of an artifact, kept in the journal. Where the build chose differently
@@ -152,7 +152,7 @@ New knowledge over the same loop is a new expert. A different loop or different 
 new agent: the researcher, the artist and the librarian stay agents.
 
 A definition has six parts, and names the outputs its structure can be drawn as. These are
-the first two of the eleven built:
+the first two of the twelve built:
 
 | Part | Planner | Process designer |
 |---|---|---|
@@ -208,6 +208,21 @@ agree. The agreement's line carries each team's vote (`Expert.signs` names the k
 votes and the attribute it votes with), so the agreed plan is a fixed point in the journal
 and later changes show as changed since.
 
+The twelfth is the roadmapper (`src/expert/roadmap.rs`), for a product team saying where
+the product goes. It is about capabilities, not delivery: no tasks, no estimates and no
+dates. Its artifact, `roadmap`, holds horizons (the time each covers), outcomes (measure),
+capabilities (who each is for, confidence) and exclusions (why); a capability sits under
+the outcome it serves, is `planned_for` a horizon and `depends_on` another. It is read as a
+roadmap (matrix: outcomes down, horizons across), capabilities, outcomes and what is not
+being done (tables) and an outline. It would not hand over a capability that serves no
+outcome or has no horizon, an outcome nothing serves or nobody can measure, a capability
+planned before what it needs, a first horizon that holds most of the roadmap, or a
+capability the team is unsure of planned for it. It needed no new family, no new reading of
+an attribute and no edit to another expert: a definition of 274 lines, two lines in the
+list of experts, a demo and its tests. The increment planner, one step before, had needed
+a family of about 500 lines and an edit in ten other files. It has an eval of its own
+(`examples/roadmap_eval.rs`); what comes after it is in `design/next-experts.md`.
+
 Every artifact is also checked for a node whose cited thoughts are gone
 (`expert::findings`), whichever expert keeps it.
 
@@ -225,20 +240,33 @@ pub struct Expert {
     pub links: &'static [LinkKind],
     pub builder: &'static str,     // the method, in words: fixed text, so it caches
     pub grounding: &'static str,   // what a note may give this kind of work (see Grounding)
-    pub checks: fn(&Artifact, &Session) -> Vec<Finding>,
+    pub rules: &'static [Rule],    // what it would not hand over, where data can say it
+    pub checks: fn(&Artifact, &Session) -> Vec<Finding>,  // and what data cannot say
+    pub signs: Option<(&'static str, &'static str)>,  // who votes on an agreement, and with what
     pub views: &'static [View],    // its outputs: a layout family and what fills it (see Outputs)
 }
 ```
+
+Most of what an expert would not hand over is a rule, and a rule is data (`Rule`): the
+kinds it is held to, what it wants of each (`Wants`: an attribute, a parent, a number of
+things under it, a link from it or to it, at least one, exactly one), whether a question
+lets it pass, and the sentence and the advice its finding carries. `expert::findings` reads
+the rules in order and then calls `checks`, a function for what only code can tell: a loop,
+a load against a capacity, a card planned before what it waits for. Minutes, the
+retrospective, the SWOT and the canvas are rules alone. `Expert::BASE` holds what a
+definition may leave out, so a new part of `Expert` is an edit to one file and not to
+every expert's.
 
 A kind, an attribute and a kind of link each carry a sentence that says what it is (`says`),
 and the prompt's vocabulary is written from those. An attribute also says how its value
 reads (`Reads`: text, a calendar day, a level, a span of time, a count, one of a few
 words). A live turn holds values to
-that, so a view can place most of them. `Expert::check` holds a definition to its own rules,
-and a test runs it over every expert.
+that, so a view can place most of them. `Expert::check` holds a definition to its own rules
+(a rule names kinds that exist and could meet it, and no strain twice), and a test runs it
+over every expert.
 
 The loop takes an `&Expert`. The Planner is its first value, the process designer its
-second, and nine more follow (`expert::ALL`). All experts answer in one shape (what to add, change, move, remove,
+second, and ten more follow (`expert::ALL`). All experts answer in one shape (what to add, change, move, remove,
 link, ask, settle), with the vocabulary as the allowed values, and one reader turns that
 answer into `Op`s. If an eval shows a generic answer shape costs quality, an expert may
 bring its own. Neither eval has shown it.
@@ -490,7 +518,7 @@ View code is written once per layout family, not per expert.
 | Lanes | A column for each node of some kinds, with what sits under it as cards | Options with pros and cons, a kanban, a comparison | Built |
 | Fishbone | One node at the head, a bone for each family, causes along the bones | Ishikawa diagram | Built |
 | Document | A node as a heading with its text under it | Brief, memo, report, specification | Built |
-| Matrix | A row for each node of some kinds, a column for each node of others, and cards where a card's row and its column meet, with links as arrows | Program board, roadmap by team, any plan of who does what when | Built |
+| Matrix | A row for each node of some kinds, a column for each node of others, and cards where a card's row and its column meet, with links as arrows | Program board, product roadmap, any plan of who does what when | Built |
 
 A fishbone is the tree drawn another way: new code, but no new structure. So were the
 board, the lanes, the document and the matrix. `workspace::canvas` already gives any sheet
@@ -701,6 +729,8 @@ Each step ends with tests and leaves the app working.
 | 14 | The ninth family (Matrix), two more readings of an attribute (a count, one of a few words), and the increment planner, a definition and its checks (`src/expert/increment.rs`): teams, iterations, objectives, features, milestones and risks, read as a program board, three tables and an outline. | The checks find a team over its capacity, a feature that lands before what it waits for, what another team waits for and nobody took on, a risk nobody dealt with, an objective with no feature and a low vote; none needed a change to the loop. | Built |
 | 15 | Agreement, for every artifact: `Agreed` in the journal, `Artifact.agreed`, and what changed or was removed since, in the review (`src/ui/artifact/review.rs`). An expert may name who votes and on what (`Expert.signs`). | An artifact is agreed and opened again with no model asked; a later turn's changes are marked until it is agreed again; old journals read as before. | Built |
 | 16 | The increment planner's eval (`examples/increment_eval.rs`): a PI planning talk of twenty-one thoughts, with the train's capacities and days as a note for `grounded=1`. | The plan holds what was said, and each trouble in the talk is on its agenda as a finding or a question. | Built: nine of nine builds met every check |
+| 17 | Rules as data (`Rule`, `Wants`), a base definition (`Expert::BASE`) and one table of demo scenes (`ui::MADE`). | Four experts keep no check function and two nearly none; a new part of `Expert` or a new expert edits no other expert's file; `Expert::check` refuses a rule no kind could meet. | Built |
+| 18 | The roadmapper, a definition, three checks and a demo (`src/expert/roadmap.rs`), on the Matrix family as it stood but for a row's name, which now reads whole, and its eval (`examples/roadmap_eval.rs`): a product talk of seventeen thoughts, with the time each horizon covers as a note for `grounded=1`. | The roadmap holds what was said, makes no capability of how something would be built, and each trouble in the talk is on its agenda as a finding or a question. | Built: seven of seven builds met every check, once a line of the talk that could be read two ways was made plain |
 
 Steps 1 to 3 give the first usable artifact.
 
@@ -748,8 +778,9 @@ Steps 1 to 3 give the first usable artifact.
   expert.
 - More than one run on one talk for each of the eight newer experts, and a directed turn
   and a grounded build of each.
-- A family, a check or an expert that is not compiled in. Experts are a list in code,
-  families a closed enum and checks functions; a definition is data but for its checks.
+- A family, a check or an expert that is not compiled in. Experts are a list in code and
+  families a closed enum; a definition is data but for the checks a rule cannot say.
+- The next experts, and what the engine lacks for each: `design/next-experts.md`.
 - Pattern uploads.
 - A long dropped document transformed from its full text, not from the reader's statements.
 - Neutral wording for the listener ("for a professional mind mapper"), re-measured with

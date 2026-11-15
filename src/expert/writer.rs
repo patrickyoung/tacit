@@ -90,10 +90,9 @@ pub static WRITER: Expert = Expert {
     says: "A short document someone else can read cold: a summary, then the sections.",
     method: 1,
     kinds: KINDS,
-    links: &[],
     builder: BUILDER,
     grounding: GROUNDING,
     checks,
-    signs: None,
     views: VIEWS,
+    ..Expert::BASE
 };

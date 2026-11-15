@@ -430,17 +430,22 @@ fn tag(page: &Page, node: &Node, wide: f32) -> El {
         .child(known)
 }
 
-/// What names a row or a column of a matrix: what it is called, and what is known of it a
-/// line to a fact.
-fn named(page: &Page, key: String, node: &Node, shell: El) -> El {
+/// What names a row or a column of a matrix: what it is called, and what is known of it, a
+/// fact to a line where `long` is not set and to two lines where it is.
+fn named(page: &Page, key: String, node: &Node, shell: El, long: bool) -> El {
     let name = text(&node.label)
         .font(TextStyle::new(13.0, 600.0))
         .color(INK)
         .wrap()
-        .max_lines(2);
+        .max_lines(if long { 3 } else { 2 })
+        .help_when_truncated(node.label.as_str());
     let mut head = entry(key, node, shell.gap(1.0)).child(name);
     for fact in facts(page, node) {
-        head = head.child(kit::caption(fact, 11.0, 500.0, MUTED).truncate());
+        let line = kit::caption(fact.as_str(), 11.0, 500.0, MUTED);
+        head = head.child(match long {
+            true => line.wrap().max_lines(2).help_when_truncated(fact),
+            false => line.truncate(),
+        });
     }
     if let Some((remark, ink)) = remarks(page, node).into_iter().next() {
         head = head.child(kit::caption(remark, 11.0, 600.0, ink));
@@ -449,6 +454,27 @@ fn named(page: &Page, key: String, node: &Node, shell: El) -> El {
         true => head.fill(kit::wash(1.4)),
         false => head,
     }
+}
+
+/// How tall the name of a row wants to stand in a column `wide`: its name in three lines at
+/// most and each fact in two, guessed from how many letters a line holds. A row whose cards
+/// stand lower than that is drawn that tall, so that a row named by a sentence reads whole.
+fn stands(page: &Page, node: &Node, wide: f32) -> f32 {
+    let lines = |letters: usize, each: f32, most: usize| {
+        let held = ((wide - 20.0) / each).max(1.0);
+        ((letters as f32 / held).ceil() as usize).clamp(1, most) as f32
+    };
+    let facts = facts(page, node);
+    let known: f32 = facts
+        .iter()
+        .map(|fact| lines(fact.chars().count(), 6.2, 2))
+        .sum();
+    let remark = if remarks(page, node).is_empty() {
+        0.0
+    } else {
+        15.0
+    };
+    lines(node.label.chars().count(), 7.6, 3) * 17.0 + known * 15.0 + remark
 }
 
 /// The matrix drawn: the columns named across the top, a band for each row with its name at
@@ -475,7 +501,8 @@ fn grid(page: &Page, matrix: &Matrix, load: Option<(&str, &str)>, width: f32) ->
     let mut heads = row().pl(names + ALLEY).gap(ALLEY).items_end();
     for column in &matrix.columns {
         let shell = col().w(wide).px(10.0).py(6.0);
-        heads = heads.child(named(page, format!("column-{}", column.id), column, shell));
+        let key = format!("column-{}", column.id);
+        heads = heads.child(named(page, key, column, shell, false));
     }
     let strip = if load.is_some() { SUM } else { 0.0 };
     let mut bands = el();
@@ -484,12 +511,14 @@ fn grid(page: &Page, matrix: &Matrix, load: Option<(&str, &str)>, width: f32) ->
     let mut top = 0.0;
     for band in &matrix.rows {
         let most = band.cells.iter().map(Vec::len).max().unwrap_or(0).max(1) as f32;
-        let high = 2.0 * EDGE + strip + most * TAG + (most - 1.0) * RUN;
+        let cards = strip + most * TAG + (most - 1.0) * RUN;
+        let name = band.head.map_or(0.0, |head| stands(page, head, names));
+        let high = 2.0 * EDGE + cards.max(name);
         let paper = el().size(across, high).radius(16.0).fill(kit::wash(0.9));
         bands = bands.child(paper.absolute(0.0, top));
         if let Some(head) = band.head {
             let shell = col().size(names, high).px(10.0).py(EDGE);
-            let head = named(page, format!("row-{}", head.id), head, shell);
+            let head = named(page, format!("row-{}", head.id), head, shell, true);
             bands = bands.child(head.absolute(0.0, top));
         } else if headed {
             // Cards that are in no row have a band of their own, which says so.

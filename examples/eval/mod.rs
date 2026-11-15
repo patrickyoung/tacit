@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tacit::agent::Usage;
 use tacit::artifact::{Artifact, ArtifactEvent, Node, Question, Remark};
-use tacit::expert::{self, Calendar, Expert, Job, Progress, critic};
+use tacit::expert::{self, Calendar, Expert, Finding, Job, Progress, critic};
 use tacit::knowledge::Library;
 use tacit::model::Session;
 use tacit::organizer::CloudConfig;
@@ -322,6 +322,42 @@ pub fn touches(artifact: &Artifact, question: &Question, thoughts: &[u64]) -> bo
     let about = question.about.iter().filter_map(|id| artifact.node(id));
     question.cites.iter().any(|cite| thoughts.contains(cite))
         || about.into_iter().any(|node| cites(node, thoughts))
+}
+
+/// What whoever reads an artifact still has to settle: what the expert's own checks find in
+/// it, and what the expert asked. An eval that plants a trouble in its talk asks whether the
+/// trouble is here, and leaves the expert free to find it or to ask about it.
+pub struct Agenda<'a> {
+    artifact: &'a Artifact,
+    findings: Vec<Finding>,
+}
+/// The agenda of an artifact built from this talk.
+pub fn agenda<'a>(expert: &Expert, artifact: &'a Artifact, talk: &[&str]) -> Agenda<'a> {
+    let mut session = Session::default();
+    for words in talk {
+        session.add(words);
+    }
+    let findings = expert::findings(expert, artifact, &session);
+    Agenda { artifact, findings }
+}
+impl Agenda<'_> {
+    /// Whether the checks find this kind of trouble with the node.
+    pub fn finds(&self, strain: &str, node: &Node) -> bool {
+        let mut checked = self
+            .findings
+            .iter()
+            .filter(|finding| finding.strain == strain);
+        checked.any(|finding| finding.nodes.contains(&node.id))
+    }
+    /// Whether it holds one of the nodes: the checks find one of these kinds of trouble with
+    /// it, or a question is about it.
+    pub fn holds(&self, strains: &[&str], nodes: &[Option<&Node>]) -> bool {
+        nodes.iter().flatten().any(|node| {
+            let mut asked = self.artifact.questions.iter();
+            strains.iter().any(|strain| self.finds(strain, node))
+                || asked.any(|question| question.about.contains(&node.id))
+        })
+    }
 }
 
 /// One thing an artifact is held to.

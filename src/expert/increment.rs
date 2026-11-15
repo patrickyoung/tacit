@@ -3,7 +3,8 @@
 //! lands in, what waits on another team, and what was done about each risk. A definition
 //! only: the loop that runs it is `super::turn`.
 use super::{
-    Attr, Expert, Family, Finding, Kind, LinkKind, Reads, View, asked, count, finding, ids, of,
+    Attr, Expert, Family, Finding, Kind, LinkKind, Reads, View, ahead, asked, count, finding, ids,
+    of,
 };
 use crate::artifact::{Artifact, Node};
 use crate::model::Session;
@@ -250,12 +251,7 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
     }
     let over_says = format!("These load a team past its capacity ({})", loads.join("; "));
 
-    let mut early: Vec<String> = vec![];
-    for thread in board.threads.iter().filter(|thread| thread.early) {
-        if open(thread.to) && open(thread.from) && !early.contains(&thread.to.id) {
-            early.push(thread.to.id.clone());
-        }
-    }
+    let early = ahead(artifact, &board);
     // What another team waits for is accepted when its own team puts it in an iteration.
     let loose = |node: &Node| board.loose.iter().any(|card| card.id == node.id);
     let mut hanging: Vec<String> = vec![];
@@ -383,4 +379,5 @@ pub static INCREMENT: Expert = Expert {
     checks,
     signs: Some(("team", "confidence")),
     views: VIEWS,
+    ..Expert::BASE
 };

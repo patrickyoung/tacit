@@ -333,50 +333,40 @@ fn main() {
         return;
     }
     rune::set_app_id("app.tacit.Desktop");
+    // The app's own scenes, then what each expert makes: those are listed with the experts'
+    // demos (`ui::MADE`), so a new expert's scene is added there and nowhere else.
+    let own: &[ui::Scene] = &[
+        ("demo", |s| *s = ui::State::demo()),
+        ("themes", |s| *s = ui::State::themed_demo()),
+        ("hierarchy", |s| *s = ui::State::hierarchy_demo()),
+        ("mapped", |s| *s = ui::State::mapped_demo()),
+        ("parked", |s| *s = ui::State::parked_demo()),
+        ("dropping", |s| *s = ui::State::dropping_demo()),
+        ("knowledge", |s| *s = ui::State::knowledge_demo()),
+        ("room", |s| *s = ui::State::room_demo()),
+        ("planned", |s| *s = ui::State::planned_demo()),
+        ("plan-tasks", |s| *s = ui::State::plan_view_demo("Tasks")),
+        ("plan-timeline", |s| {
+            *s = ui::State::plan_view_demo("Timeline")
+        }),
+        ("plan-directed", |s| *s = ui::State::directed_demo()),
+        ("plan-reviewed", |s| {
+            *s = ui::State::reviewed_demo().staffed()
+        }),
+        ("make", |s| *s = ui::State::make_demo()),
+        ("increment-agreed", |s| {
+            *s = ui::State::agreed_demo().staffed()
+        }),
+        ("saved", |s| *s = ui::State::saved_demo()),
+        ("answer", |s| *s = ui::State::answer_demo()),
+        ("file", |s| *s = ui::State::file_demo()),
+        ("art-draw", |s| *s = ui::State::art_demo()),
+        ("generated", |s| *s = ui::State::generated_demo()),
+    ];
     rune::run_with(
         rune::AppSpec {
             min_size: Some((820.0, 640.0)),
-            scenes: &[
-                ("demo", |s| *s = ui::State::demo()),
-                ("themes", |s| *s = ui::State::themed_demo()),
-                ("hierarchy", |s| *s = ui::State::hierarchy_demo()),
-                ("mapped", |s| *s = ui::State::mapped_demo()),
-                ("parked", |s| *s = ui::State::parked_demo()),
-                ("dropping", |s| *s = ui::State::dropping_demo()),
-                ("knowledge", |s| *s = ui::State::knowledge_demo()),
-                ("room", |s| *s = ui::State::room_demo()),
-                ("plan", |s| *s = ui::State::plan_demo().staffed()),
-                ("planned", |s| *s = ui::State::planned_demo()),
-                ("plan-tasks", |s| *s = ui::State::plan_view_demo("Tasks")),
-                ("plan-timeline", |s| {
-                    *s = ui::State::plan_view_demo("Timeline")
-                }),
-                ("plan-directed", |s| *s = ui::State::directed_demo()),
-                ("plan-reviewed", |s| {
-                    *s = ui::State::reviewed_demo().staffed()
-                }),
-                ("process", |s| *s = ui::State::process_demo().staffed()),
-                ("make", |s| *s = ui::State::make_demo()),
-                ("swot", |s| *s = ui::State::swot_demo().staffed()),
-                ("canvas", |s| *s = ui::State::canvas_demo().staffed()),
-                ("retro", |s| *s = ui::State::retro_demo().staffed()),
-                ("causes", |s| *s = ui::State::causes_demo().staffed()),
-                ("decision", |s| *s = ui::State::decision_demo().staffed()),
-                ("minutes", |s| *s = ui::State::minutes_demo().staffed()),
-                ("architecture", |s| {
-                    *s = ui::State::architecture_demo().staffed()
-                }),
-                ("brief", |s| *s = ui::State::brief_demo().staffed()),
-                ("increment", |s| *s = ui::State::increment_demo().staffed()),
-                ("increment-agreed", |s| {
-                    *s = ui::State::agreed_demo().staffed()
-                }),
-                ("saved", |s| *s = ui::State::saved_demo()),
-                ("answer", |s| *s = ui::State::answer_demo()),
-                ("file", |s| *s = ui::State::file_demo()),
-                ("art-draw", |s| *s = ui::State::art_demo()),
-                ("generated", |s| *s = ui::State::generated_demo()),
-            ],
+            scenes: Vec::leak([own, ui::MADE].concat()),
             on_key: Some(ui::on_key),
             setup: Some(ui::setup),
             poll: Some(ui::poll),
