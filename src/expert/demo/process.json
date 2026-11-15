@@ -1,0 +1,39 @@
+{
+  "title": "Expense claims",
+  "talk": [
+    ["When a claim comes in, the finance clerk checks the receipts against the ledger, it takes about ten minutes.", "Clerk checks the receipts"],
+    ["If the receipts are not complete, the clerk sends the claim back and checks it again when it returns.", "Incomplete claims go back"],
+    ["Anything over 500 has to be signed off by the line manager before we pay it.", "Manager signs over 500"],
+    ["Under 500 we just pay it.", "Small claims are paid"],
+    ["Payments go out with the Friday run, and then the claim is paid.", "Friday payment run"],
+    ["Somebody files the receipts afterwards, I am not sure who.", "Receipts are filed"]
+  ],
+  "ops": [
+    {"op": "title", "title": "Paying an expense claim"},
+    {"op": "add", "id": "claim-in", "kind": "trigger", "label": "A claim comes in", "cites": [14]},
+    {"op": "add", "id": "checking", "kind": "stage", "label": "Checking the claim"},
+    {"op": "add", "id": "check-receipts", "kind": "step", "label": "Check the receipts against the ledger", "attrs": {"role": "Finance clerk", "tool": "Ledger", "takes": "10 minutes"}, "parent": "checking", "cites": [14]},
+    {"op": "add", "id": "complete", "kind": "decision", "label": "Are the receipts complete?", "parent": "checking", "cites": [15]},
+    {"op": "add", "id": "send-back", "kind": "step", "label": "Send the claim back", "attrs": {"role": "Finance clerk"}, "parent": "checking", "cites": [15]},
+    {"op": "add", "id": "over-500", "kind": "decision", "label": "Is the claim over 500?", "cites": [16, 17]},
+    {"op": "add", "id": "sign-off", "kind": "step", "label": "Sign the claim off", "attrs": {"role": "Line manager"}, "cites": [16]},
+    {"op": "add", "id": "pay", "kind": "step", "label": "Pay the claim with the Friday run", "cites": [17, 18]},
+    {"op": "add", "id": "paid", "kind": "outcome", "label": "The claim is paid", "cites": [18]},
+    {"op": "add", "id": "file", "kind": "step", "label": "File the receipts", "cites": [19]},
+    {"op": "link", "from": "claim-in", "to": "check-receipts", "kind": "then"},
+    {"op": "link", "from": "check-receipts", "to": "complete", "kind": "then"},
+    {"op": "link", "from": "complete", "to": "send-back", "kind": "then", "label": "no"},
+    {"op": "link", "from": "complete", "to": "over-500", "kind": "then", "label": "yes"},
+    {"op": "link", "from": "send-back", "to": "check-receipts", "kind": "then"},
+    {"op": "link", "from": "over-500", "to": "sign-off", "kind": "then", "label": "yes"},
+    {"op": "link", "from": "over-500", "to": "pay", "kind": "then", "label": "no"},
+    {"op": "link", "from": "sign-off", "to": "pay", "kind": "then"},
+    {"op": "link", "from": "pay", "to": "paid", "kind": "then"},
+    {"op": "ask", "id": "who-pays", "about": ["pay"], "text": "Who makes the payment in the Friday run?", "cites": [18]},
+    {"op": "ask", "id": "filing", "about": ["file"], "text": "Who files the receipts, and at what point?", "cites": [19]}
+  ],
+  "note": "Set out how an expense claim is checked, signed off and paid.",
+  "spent": "1 model call and 3410 tokens, $0.0077",
+  "view": "Flow",
+  "picked": "check-receipts"
+}

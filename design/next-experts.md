@@ -91,21 +91,26 @@ more than its own file and the touch points below, that is the next thing to men
 
 ## How an expert is added
 
-The roadmapper took these, and nothing else:
+The roadmapper took six touch points. Since the demo moved in with the definition (D1 in
+`design/one-engine.md`) there are five, and none of them is in `src/ui`:
 
 1. `src/expert/<name>.rs`: the definition. Attributes, kinds, links, views, the method in
    words, what a note may give, the rules, and a `checks` function only for what a rule
-   cannot say. It ends with `..Expert::BASE`.
+   cannot say. It ends with `..Expert::BASE`. With it, `src/expert/demo/<artifact>.json`:
+   its demo as data, a made-up talk and what the expert made of it, named in the
+   definition as `demo: Demo { scene, made: include_str!(…) }`. The talk follows the
+   conversation every scene starts from, so its first line is thought 14.
+   `Expert::check` refuses a demo that is missing, does not read, or holds an edit the
+   expert itself would refuse.
 2. `src/expert.rs`: `pub mod <name>;` and a line in `ALL`. Its place there is its place on
-   the Make page.
-3. `src/ui/artifact/scenes.rs`: a demo, and a line in `MADE`. A test fails while `MADE`
-   and `ALL` disagree, and the same test draws every view of the demo at every width.
-4. `tests/expert.rs`: its id and artifact name in the pinned list, on purpose, and a test
+   the Make page, and its scene (`--scene <name>`) comes from there too: `ui::MADE` is
+   made from `ALL`, and a test draws every view of every demo at every width.
+3. `tests/expert.rs`: its id and artifact name in the pinned list, on purpose, and a test
    for each rule and check.
-5. An eval. `examples/expert_eval.rs` serves an expert the shared meetings hold something
+4. An eval. `examples/expert_eval.rs` serves an expert the shared meetings hold something
    for (a line for it in `needs`). Otherwise an eval of its own on the model of
    `examples/roadmap_eval.rs`: a talk, a note, and what is expected.
-6. A section in `README.md` and a line in `design/artifacts.md`.
+5. A section in `README.md` and a line in `design/artifacts.md`.
 
 What comes with no code: its card and thumbnail on the Make page, its tab, every view of a
 family that exists, Markdown and CSV, the review, the second reader, direction, grounding,
@@ -125,8 +130,9 @@ bindings and not families.
 
 ## What would make the next one cheaper
 
-- **The demo with the definition.** A demo is a talk, edits and a note: data. Kept in the
-  expert's file, touch point 3 goes and `MADE` is `ALL`.
+- **The demo with the definition.** Built. A demo is a talk, edits and a note: data. It
+  is kept with the expert's file, the old touch point 3 is gone and `MADE` is made from
+  `ALL`.
 - **An eval's troubles as data.** `eval::agenda` now answers "is this trouble on the
   agenda" for any expert. Next, a talk that says which thought plants which trouble, so an
   eval of its own is a talk and a table.

@@ -1,7 +1,7 @@
 //! The investigator: talk about something that went wrong becomes a root-cause analysis: the
 //! problem, its causes by family, the causes behind those, and what to do so it does not
 //! happen again. A definition only: the loop that runs it is `super::turn`.
-use super::{Attr, Expert, Family, Finding, Kind, Reads, Rule, View, Wants, lacking, of};
+use super::{Attr, Demo, Expert, Family, Finding, Kind, Reads, Rule, View, Wants, lacking, of};
 use crate::artifact::Artifact;
 use crate::model::Session;
 
@@ -109,6 +109,7 @@ const RULES: &[Rule] = &[
         asked: false,
         says: "Nothing says what went wrong",
         advice: "Add the problem at the top, as it was said, and put the rest under it.",
+        ..Rule::BASE
     },
     Rule {
         strain: "bare_category",
@@ -117,6 +118,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "These categories hold no cause",
         advice: "Remove each, unless a cause of that family was said.",
+        ..Rule::BASE
     },
     Rule {
         strain: "several",
@@ -125,6 +127,7 @@ const RULES: &[Rule] = &[
         asked: false,
         says: "There is more than one problem here",
         advice: "Keep the one the talk is about; make the others causes of it, or leave them out.",
+        ..Rule::BASE
     },
 ];
 /// And an analysis that changes nothing: causes found, no fix, and nobody asked.
@@ -154,5 +157,9 @@ pub static CAUSE: Expert = Expert {
     rules: RULES,
     checks,
     views: VIEWS,
+    demo: Demo {
+        scene: "causes",
+        made: include_str!("demo/causes.json"),
+    },
     ..Expert::BASE
 };

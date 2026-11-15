@@ -1,7 +1,7 @@
 //! The facilitator: a team's talk about how the work went becomes a retrospective: what went
 //! well, what got in the way, what to try, and what was agreed. A definition only: the loop
 //! that runs it is `super::turn`.
-use super::{Attr, Cell, Expert, Family, Kind, LinkKind, Reads, Rule, View, Wants};
+use super::{Attr, Cell, Demo, Expert, Family, Kind, LinkKind, Reads, Rule, View, Wants};
 
 const OWNER: Attr = Attr {
     name: "owner",
@@ -105,6 +105,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "Nothing addresses these pains and no question asks what to do about them",
         advice: "Link what was said to fix each, or ask what the team will do in one question about all of them.",
+        ..Rule::BASE
     },
     Rule {
         strain: "no_owner",
@@ -113,6 +114,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "These actions have no owner and no question asks who",
         advice: "Give each the owner that was said, or ask who takes them in one question about all of them.",
+        ..Rule::BASE
     },
 ];
 
@@ -129,5 +131,9 @@ pub static RETRO: Expert = Expert {
     grounding: GROUNDING,
     rules: RULES,
     views: VIEWS,
+    demo: Demo {
+        scene: "retro",
+        made: include_str!("demo/retro.json"),
+    },
     ..Expert::BASE
 };

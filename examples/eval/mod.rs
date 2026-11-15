@@ -22,8 +22,8 @@ use openrouter_rs::{OpenRouterClient, api::chat::Message};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
-use tacit::agent::Usage;
 use tacit::artifact::{Artifact, ArtifactEvent, Node, Question, Remark};
+use tacit::ask::Usage;
 use tacit::expert::{self, Calendar, Expert, Finding, Job, Progress, critic};
 use tacit::knowledge::Library;
 use tacit::model::Session;
@@ -195,7 +195,7 @@ fn build(
         }
         let (model, effort) = (&config.build_model, &config.build_effort);
         let request = expert::turn::request(expert, false, informed, model, effort, messages)?;
-        let call = tacit::agent::turn::call(bench.client, &request, expert::turn::PATIENCE, usage);
+        let call = tacit::ask::call(bench.client, &request, expert::turn::PATIENCE, usage);
         let answer = bench.runtime.block_on(call);
         if args.trace {
             match &answer {
@@ -241,7 +241,7 @@ fn review(
             println!("\n--- to the reviewer ---\n{said}");
         }
         let request = critic::request(model, effort, messages)?;
-        let call = tacit::agent::turn::call(bench.client, &request, expert::turn::PATIENCE, usage);
+        let call = tacit::ask::call(bench.client, &request, expert::turn::PATIENCE, usage);
         let answer = bench.runtime.block_on(call);
         if args.trace {
             println!("\n--- the reviewer ---\n{answer:?}");

@@ -1,7 +1,7 @@
 //! The strategist: talk about where something stands becomes a SWOT: its strengths and
 //! weaknesses, the opportunities and threats around it, and what they said they would do
 //! about them. A definition only: the loop that runs it is `super::turn`.
-use super::{Cell, Expert, Family, Kind, Rule, View, Wants};
+use super::{Cell, Demo, Expert, Family, Kind, Rule, View, Wants};
 
 const fn kind(name: &'static str, says: &'static str) -> Kind {
     Kind {
@@ -96,6 +96,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "No strength is recorded and no question asks",
         advice: ADD,
+        ..Rule::BASE
     },
     Rule {
         strain: "no_weaknesses",
@@ -104,6 +105,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "No weakness is recorded and no question asks",
         advice: ADD,
+        ..Rule::BASE
     },
     Rule {
         strain: "no_opportunities",
@@ -112,6 +114,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "No opportunity is recorded and no question asks",
         advice: ADD,
+        ..Rule::BASE
     },
     Rule {
         strain: "no_threats",
@@ -120,6 +123,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "No threat is recorded and no question asks",
         advice: ADD,
+        ..Rule::BASE
     },
 ];
 
@@ -135,5 +139,9 @@ pub static SWOT: Expert = Expert {
     grounding: GROUNDING,
     rules: RULES,
     views: VIEWS,
+    demo: Demo {
+        scene: "swot",
+        made: include_str!("demo/swot.json"),
+    },
     ..Expert::BASE
 };

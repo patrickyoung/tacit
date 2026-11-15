@@ -1,6 +1,5 @@
 //! Generate an isolated, synthetic session for offline replay QA. Never opens a microphone.
 use tacit::{
-    art::Garden,
     model::Session,
     timeline::{Audio, Cue, Event, Journal, Scene},
 };
@@ -54,7 +53,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let session = Session::demo();
     let mut scene = Scene {
-        garden: Garden::settled(&session),
         session,
         organizer_status: "Synthetic replay fixture · no model calls".into(),
         ..Scene::default()

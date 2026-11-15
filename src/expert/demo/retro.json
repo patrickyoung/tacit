@@ -1,0 +1,31 @@
+{
+  "title": "The last sprint",
+  "talk": [
+    ["The release went out on time for once.", "Release on time"],
+    ["Pairing on the payment bug really worked, we should do more of that.", "Pairing worked"],
+    ["Staging was down for two days and nobody owned it.", "Staging down, no owner"],
+    ["Sales sent three urgent requests in the middle of the sprint.", "Urgent sales requests"],
+    ["Maybe sales requests should go through Priya.", "Requests through Priya"],
+    ["Leo will write down who owns staging by Friday.", "Leo names a staging owner"],
+    ["Standups keep running over.", "Standups run over"],
+    ["We could try a timer.", "Try a timer"]
+  ],
+  "ops": [
+    {"op": "title", "title": "Sprint 42, looked back on"},
+    {"op": "add", "id": "on-time", "kind": "win", "label": "The release went out on time", "cites": [14]},
+    {"op": "add", "id": "pairing", "kind": "win", "label": "Pairing on the payment bug worked", "cites": [15]},
+    {"op": "add", "id": "staging-down", "kind": "pain", "label": "Staging was down for two days", "body": "Nobody owned it.", "cites": [16]},
+    {"op": "add", "id": "urgent-requests", "kind": "pain", "label": "Three urgent sales requests mid-sprint", "cites": [17]},
+    {"op": "add", "id": "long-standups", "kind": "pain", "label": "Standups keep running over", "cites": [20]},
+    {"op": "add", "id": "pair-more", "kind": "idea", "label": "Pair more often", "cites": [15]},
+    {"op": "add", "id": "through-priya", "kind": "idea", "label": "Sales requests go through Priya", "cites": [18]},
+    {"op": "add", "id": "timer", "kind": "idea", "label": "Try a timer in standup", "cites": [21]},
+    {"op": "add", "id": "staging-owner", "kind": "action", "label": "Write down who owns staging", "attrs": {"owner": "Leo", "due": "2026-11-20"}, "cites": [19]},
+    {"op": "link", "from": "staging-owner", "to": "staging-down", "kind": "addresses"},
+    {"op": "link", "from": "through-priya", "to": "urgent-requests", "kind": "addresses"},
+    {"op": "link", "from": "timer", "to": "long-standups", "kind": "addresses"},
+    {"op": "ask", "id": "priya-agreed", "about": ["through-priya"], "text": "Did the team agree that sales requests go through Priya, and does Priya know?", "cites": [18]}
+  ],
+  "note": "Sorted the sprint into what went well, what to improve, ideas and actions.",
+  "spent": "1 model call and 2710 tokens, $0.0059"
+}

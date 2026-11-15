@@ -2,7 +2,8 @@
 //! The recordings are invented, so nothing private is sent. Uses your OpenRouter credits:
 //! `cargo run --release --example split_eval -- model=openai/gpt-6-luna effort=off trace=1`.
 use std::time::Instant;
-use tacit::agent::{self, Op, Usage};
+use tacit::agent::{self, Op};
+use tacit::ask::Usage;
 use tacit::model::{Role, Session};
 use tacit::{organizer::CloudConfig, recording};
 

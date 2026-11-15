@@ -1,7 +1,7 @@
 //! The minute taker: a meeting's talk becomes its minutes: what was decided, who took what
 //! on and by when, and what was said that is worth keeping. A definition only: the loop that
 //! runs it is `super::turn`, and the views that draw it are written once for each family.
-use super::{Attr, Expert, Family, Kind, Reads, Rule, View, Wants};
+use super::{Attr, Demo, Expert, Family, Kind, Reads, Rule, View, Wants};
 
 const OWNER: Attr = Attr {
     name: "owner",
@@ -105,6 +105,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "These actions have no owner and no question asks who",
         advice: "Give each the owner that was said, or ask who takes them in one question about all of them.",
+        ..Rule::BASE
     },
     Rule {
         strain: "thin_topic",
@@ -113,6 +114,7 @@ const RULES: &[Rule] = &[
         asked: false,
         says: "These topics gather fewer than two things",
         advice: "Move what a topic holds up and remove the topic, unless more was said about it.",
+        ..Rule::BASE
     },
 ];
 
@@ -128,5 +130,9 @@ pub static MINUTES: Expert = Expert {
     grounding: GROUNDING,
     rules: RULES,
     views: VIEWS,
+    demo: Demo {
+        scene: "minutes",
+        made: include_str!("demo/minutes.json"),
+    },
     ..Expert::BASE
 };

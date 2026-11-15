@@ -1,0 +1,34 @@
+{
+  "title": "The physio app",
+  "talk": [
+    ["Patients do not do their exercises at home, that is the real problem.", "Exercises not done"],
+    ["The printed sheets we hand out get lost within a week.", "Sheets get lost"],
+    ["The physio films each exercise once and the plan is sent to the patient's phone.", "Filmed plan on the phone"],
+    ["It is for solo physios and small clinics, not hospitals.", "Solo physios, small clinics"],
+    ["Twenty nine a month per physio, first month free.", "29 a month"],
+    ["We reach them through the association newsletter and the two big conferences.", "Newsletter and conferences"],
+    ["What we watch is how many patients finish their plan.", "Plans finished"],
+    ["The costs are video hosting and one developer.", "Hosting and a developer"],
+    ["Sam already has a library of four hundred filmed exercises nobody else has.", "Sam's exercise library"],
+    ["And it reminds the patient every morning.", "Morning reminder"]
+  ],
+  "ops": [
+    {"op": "title", "title": "Exercise plans patients follow"},
+    {"op": "add", "id": "not-done", "kind": "problem", "label": "Patients do not do their exercises at home", "cites": [14]},
+    {"op": "add", "id": "sheets-lost", "kind": "problem", "label": "Printed sheets get lost within a week", "cites": [15]},
+    {"op": "add", "id": "physios", "kind": "segment", "label": "Solo physios and small clinics", "body": "Not hospitals.", "cites": [17]},
+    {"op": "add", "id": "followed-plan", "kind": "proposition", "label": "A plan the patient can see, on the phone they carry", "body": "Their own physio shows each exercise.", "cites": [16]},
+    {"op": "add", "id": "film-once", "kind": "solution", "label": "Film each exercise once, send the plan to the phone", "cites": [16]},
+    {"op": "add", "id": "reminder", "kind": "solution", "label": "A reminder every morning", "cites": [23]},
+    {"op": "add", "id": "newsletter", "kind": "channel", "label": "The association newsletter", "cites": [19]},
+    {"op": "add", "id": "conferences", "kind": "channel", "label": "The two big conferences", "cites": [19]},
+    {"op": "add", "id": "monthly", "kind": "revenue", "label": "29 a month per physio", "body": "The first month is free.", "cites": [18]},
+    {"op": "add", "id": "hosting", "kind": "cost", "label": "Video hosting", "cites": [21]},
+    {"op": "add", "id": "developer", "kind": "cost", "label": "One developer", "cites": [21]},
+    {"op": "add", "id": "finished", "kind": "metric", "label": "Patients who finish their plan", "cites": [20]},
+    {"op": "add", "id": "library", "kind": "advantage", "label": "Sam's library of four hundred filmed exercises", "body": "Nobody else has it.", "cites": [22]},
+    {"op": "ask", "id": "who-pays", "about": ["monthly", "physios"], "text": "Does a clinic pay for each of its physios, or once?", "cites": [17, 18]}
+  ],
+  "note": "Set the physio app out as a lean canvas.",
+  "spent": "1 model call and 3120 tokens, $0.0069"
+}

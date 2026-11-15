@@ -1,7 +1,7 @@
 //! The decision analyst: talk about a choice becomes the decision laid out: what is being
 //! decided, the options, what speaks for and against each, and what it turns on. A definition
 //! only: the loop that runs it is `super::turn`.
-use super::{Attr, Expert, Family, Finding, Kind, Reads, View, asked, finding, ids, of};
+use super::{Attr, Demo, Expert, Family, Finding, Kind, Reads, View, asked, finding, ids, of};
 use crate::artifact::Artifact;
 use crate::model::Session;
 
@@ -143,5 +143,9 @@ pub static DECISION: Expert = Expert {
     grounding: GROUNDING,
     checks,
     views: VIEWS,
+    demo: Demo {
+        scene: "decision",
+        made: include_str!("demo/decision.json"),
+    },
     ..Expert::BASE
 };

@@ -1,0 +1,25 @@
+{
+  "title": "The Monday meeting",
+  "talk": [
+    ["So we agreed the office move is January, not December.", "Move in January"],
+    ["Tom will get three quotes from movers by next Wednesday.", "Tom gets mover quotes"],
+    ["The old lease ends in February.", "Lease ends February"],
+    ["We are opening a second support role.", "Second support role"],
+    ["Rita writes the job ad.", "Rita writes the ad"],
+    ["I am not sure the budget covers a senior person.", "Budget for a senior?"]
+  ],
+  "ops": [
+    {"op": "title", "title": "Monday meeting"},
+    {"op": "add", "id": "office-move", "kind": "topic", "label": "The office move"},
+    {"op": "add", "id": "january", "kind": "decision", "label": "The office moves in January, not December", "parent": "office-move", "cites": [14]},
+    {"op": "add", "id": "quotes", "kind": "action", "label": "Get three quotes from movers", "attrs": {"owner": "Tom", "due": "2026-11-18"}, "parent": "office-move", "cites": [15]},
+    {"op": "add", "id": "lease", "kind": "point", "label": "The old lease ends in February", "parent": "office-move", "cites": [16]},
+    {"op": "add", "id": "support-role", "kind": "topic", "label": "Support hiring"},
+    {"op": "add", "id": "second-role", "kind": "decision", "label": "Open a second support role", "parent": "support-role", "cites": [17]},
+    {"op": "add", "id": "job-ad", "kind": "action", "label": "Write the job ad", "attrs": {"owner": "Rita"}, "parent": "support-role", "cites": [18]},
+    {"op": "ask", "id": "senior-budget", "about": ["second-role"], "text": "Does the budget cover a senior person?", "cites": [19]},
+    {"op": "ask", "id": "ad-when", "about": ["job-ad"], "text": "By when does Rita write the job ad?", "cites": [18]}
+  ],
+  "note": "Took the minutes: two decisions, two actions and what stayed open.",
+  "spent": "1 model call and 2480 tokens, $0.0054"
+}

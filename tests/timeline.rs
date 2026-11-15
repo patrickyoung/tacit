@@ -333,17 +333,8 @@ fn transactions_are_atomic_and_presentation_pins_the_displayed_revision_and_cloc
     j.validate_replay().unwrap();
 }
 
-/// One pixel as a PNG, the way a frame of an older session's recording was kept.
-fn one_pixel_png(rgba: [u8; 4]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, 1, 1);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(&rgba).unwrap();
-    drop(writer);
-    out
-}
+/// A session recorded while the window was filmed holds a frame beside each scene. Nothing
+/// writes one now, so the events are made here as that recording made them.
 #[test]
 fn pixel_transactions_preserve_presentation_format_and_roll_back_invalid_frames() {
     use tacit::timeline::{PixelFrame, RENDERER, content_hash};
@@ -355,9 +346,9 @@ fn pixel_transactions_preserve_presentation_format_and_roll_back_invalid_frames(
     scene.render_time = Some(1.25);
     scene.session_title = "A saved map".into();
     let expected = scene.presentation_value().unwrap();
-    let png = one_pixel_png([12, 34, 56, 255]);
+    let png = b"the bytes of one frame";
     let frame = PixelFrame {
-        asset: journal.import_bytes(&png, "png").unwrap(),
+        asset: journal.import_bytes(png, "png").unwrap(),
         width: 1,
         height: 1,
         scale: 2.0,
@@ -369,19 +360,17 @@ fn pixel_transactions_preserve_presentation_format_and_roll_back_invalid_frames(
     let bytes = std::fs::read(&log).unwrap();
     let mut invalid = frame.clone();
     invalid.content_hash = "stale content".into();
-    assert!(
-        journal
-            .present_pixels(1250, scene.clone(), invalid)
-            .is_err()
-    );
+    let filmed = |frame: PixelFrame| Event::Transaction {
+        events: vec![Event::Pixels { frame }],
+    };
+    assert!(journal.append(1250, filmed(invalid)).is_err());
     assert_eq!(journal.projection, before);
     assert_eq!(journal.entries.len(), count);
     assert_eq!(std::fs::read(&log).unwrap(), bytes);
 
-    journal
-        .present_pixels(1250, scene.clone(), frame.clone())
-        .unwrap();
-    assert_eq!(journal.entries.len(), count + 1);
+    journal.present_scene(1250, scene.clone()).unwrap();
+    journal.append(1250, filmed(frame.clone())).unwrap();
+    assert_eq!(journal.entries.len(), count + 2);
     assert_eq!(journal.projection.presentations[RENDERER].state, expected);
     assert_eq!(journal.projection.pixel_frame, Some(frame));
     assert_eq!(journal.projection.replay_scene().unwrap(), scene);

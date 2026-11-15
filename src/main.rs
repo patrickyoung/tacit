@@ -7,7 +7,7 @@ fn main() {
                 args.get(index + 1)
                     .ok_or("--check-audio needs a 16 kHz mono WAV path")?,
             );
-            let (text, cues) = tacit::voice::transcribe_file(path)?;
+            let (text, cues) = tacit::hex::transcribe_file(path)?;
             println!(
                 "Validated {} timed segments from saved audio ({} characters)",
                 cues.len(),
@@ -213,7 +213,7 @@ fn main() {
             let client = config.client()?;
             let mut session = tacit::model::Session::demo();
             let transcript = "We spend too long in meetings. We could collect updates beforehand so that time is used for decisions. On another topic, our hosting costs have doubled. We should audit unused servers. Coming back to meetings, having one owner for each decision would help too.";
-            let usage = &mut tacit::agent::Usage::default();
+            let usage = &mut tacit::ask::Usage::default();
             let heard = tacit::recording::sift(&client, &config, transcript, &session, usage);
             let chunks = runtime.block_on(heard)?;
             if chunks.concat() != transcript {
@@ -285,7 +285,7 @@ fn main() {
         return;
     }
     if std::env::args().any(|a| a == "--check-hex") {
-        match tacit::voice::check_installed() {
+        match tacit::hex::check_installed() {
             Ok(()) => println!("Hex is ready to transcribe dropped audio and video."),
             Err(error) => {
                 eprintln!("{error}");
@@ -295,8 +295,8 @@ fn main() {
         return;
     }
     rune::set_app_id("app.tacit.Desktop");
-    // The app's own scenes, then what each expert makes: those are listed with the experts'
-    // demos (`ui::MADE`), so a new expert's scene is added there and nowhere else.
+    // The app's own scenes, then what each expert makes: those come from the experts' own
+    // demos (`ui::MADE`), so a new expert's scene is added with its definition.
     let own: &[ui::Scene] = &[
         ("demo", |s| *s = ui::State::demo()),
         ("themes", |s| *s = ui::State::themed_demo()),

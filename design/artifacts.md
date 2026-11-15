@@ -223,6 +223,15 @@ list of experts, a demo and its tests. The increment planner, one step before, h
 a family of about 500 lines and an edit in ten other files. It has an eval of its own
 (`examples/roadmap_eval.rs`); what comes after it is in `design/next-experts.md`.
 
+The goal setter (`src/expert/okrs.rs`) is the thirteenth, the head of the chain in
+`design/next-experts.md`. Its artifact, `okrs`, holds objectives (owner), key results under
+them (from, to, owner, confidence) and initiatives under a key result. It is read as an
+outline, as lanes (an objective to a lane, its key results as cards) and as a table of key
+results. It would not hand over an objective with fewer than two key results or more than
+five, more than five objectives, a key result with no target, an objective or key result
+nobody answers for, or work that serves no key result. It is rules alone: no `checks`
+function, no new family and no edit to another expert's file.
+
 Every artifact is also checked for a node whose cited thoughts are gone
 (`expert::findings`), whichever expert keeps it.
 

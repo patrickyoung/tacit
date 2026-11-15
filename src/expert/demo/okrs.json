@@ -1,0 +1,26 @@
+{
+  "title": "Goals for the quarter",
+  "talk": [
+    ["Two objectives this quarter. The first is that onboarding stops losing people. Mira owns it.", "Onboarding objective"],
+    ["Key result: activation within a week goes from thirty-one percent to fifty. Mira owns that too, and she is fairly sure.", "Activation to fifty"],
+    ["Second key result: the median time to a first invoice goes from forty minutes to ten. Sam has it, and we are not sure it is reachable.", "First invoice in ten"],
+    ["For both of those we are rebuilding the setup wizard.", "Rebuild the wizard"],
+    ["The second objective is to be the tool accountants recommend. Priya owns it.", "Accountants recommend us"],
+    ["Key result: sign-ups from accountants go from five a month to thirty. Priya, and she is sure.", "Thirty sign-ups"],
+    ["We will also run a webinar series for accountants.", "Webinar series"]
+  ],
+  "ops": [
+    {"op": "title", "title": "Goals for the quarter"},
+    {"op": "add", "id": "onboarding", "kind": "objective", "label": "Onboarding stops losing people", "attrs": {"owner": "Mira"}, "cites": [14]},
+    {"op": "add", "id": "activation", "kind": "key_result", "parent": "onboarding", "label": "Activation within a week", "attrs": {"from": "31%", "to": "50%", "owner": "Mira", "confidence": "high"}, "cites": [15]},
+    {"op": "add", "id": "first-invoice", "kind": "key_result", "parent": "onboarding", "label": "Median time to a first invoice", "attrs": {"from": "40 minutes", "to": "10 minutes", "owner": "Sam", "confidence": "low"}, "cites": [16]},
+    {"op": "add", "id": "wizard", "kind": "initiative", "parent": "activation", "label": "Rebuild the setup wizard", "cites": [17]},
+    {"op": "add", "id": "accountants", "kind": "objective", "label": "Be the tool accountants recommend", "attrs": {"owner": "Priya"}, "cites": [18]},
+    {"op": "add", "id": "signups", "kind": "key_result", "parent": "accountants", "label": "Sign-ups from accountants a month", "attrs": {"from": "5", "to": "30", "owner": "Priya", "confidence": "high"}, "cites": [19]},
+    {"op": "add", "id": "webinars", "kind": "initiative", "label": "A webinar series for accountants", "cites": [20]},
+    {"op": "ask", "id": "webinar-serves", "about": ["webinars"], "text": "Which key result does the webinar series serve?", "cites": [20]},
+    {"op": "ask", "id": "accountants-more", "about": ["accountants"], "text": "What else would show that accountants recommend us?", "cites": [18]}
+  ],
+  "note": "Set two objectives, three key results with their targets and owners, and two initiatives.",
+  "spent": "1 model call and 3120 tokens, $0.0071"
+}

@@ -1,0 +1,24 @@
+{
+  "title": "Hosting costs",
+  "talk": [
+    ["Dana will name the owners, by the end of next week.", "Dana names the owners", "ownership"],
+    ["Sam can run the server audit, it is about two days of work.", "Sam runs the audit"],
+    ["We can't start collecting updates until the owners are named, then it runs for the two weeks after.", "Owners before updates", "preparation"]
+  ],
+  "ops": [
+    {"op": "title", "title": "Giving the week back"},
+    {"op": "add", "id": "fewer-meetings", "kind": "goal", "label": "Give meeting time back to the work", "body": "Meetings take more of the week than they give back.", "cites": [1, 7]},
+    {"op": "add", "id": "one-owner", "kind": "task", "label": "Name one owner for each decision", "attrs": {"owner": "Dana", "due": "2026-11-20"}, "parent": "fewer-meetings", "cites": [2, 4, 11, 14]},
+    {"op": "add", "id": "gather-input", "kind": "task", "label": "Collect updates and input before each meeting", "attrs": {"start": "2026-11-23", "due": "2026-12-04"}, "parent": "fewer-meetings", "cites": [6, 8, 16]},
+    {"op": "add", "id": "left-out", "kind": "risk", "label": "People feel left out when fewer are invited", "parent": "fewer-meetings", "cites": [3, 5]},
+    {"op": "add", "id": "hosting", "kind": "goal", "label": "Bring hosting costs back down", "cites": [9]},
+    {"op": "add", "id": "audit-servers", "kind": "task", "label": "Audit unused servers", "attrs": {"owner": "Sam", "effort": "2 days"}, "parent": "hosting", "cites": [10, 15]},
+    {"op": "link", "from": "gather-input", "to": "one-owner", "kind": "depends_on", "label": "Owners named first"},
+    {"op": "ask", "id": "audit-when", "about": ["audit-servers"], "text": "By when should the unused servers be audited?", "cites": [10, 15]},
+    {"op": "ask", "id": "who-collects", "about": ["gather-input"], "text": "Who collects the updates before each meeting?", "cites": [6, 8]},
+    {"op": "ask", "id": "hybrid-days", "about": ["fewer-meetings"], "text": "Do hybrid days change how the team should meet?", "cites": [12]}
+  ],
+  "note": "Planned how the team gets its week back, and the hosting audit.",
+  "spent": "1 model call and 3620 tokens, $0.0081",
+  "picked": "one-owner"
+}

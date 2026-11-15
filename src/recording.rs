@@ -1,5 +1,6 @@
 //! Meaning-based, lossless segmentation of completed Hex transcripts.
-use crate::agent::{Usage, brief, prompt, turn, wire};
+use crate::agent::{brief, prompt};
+use crate::ask::{self, Usage, wire};
 use crate::{model::Session, organizer::CloudConfig};
 use openrouter_rs::{OpenRouterClient, api::chat::Message, types::Role};
 use serde::Deserialize;
@@ -134,7 +135,7 @@ pub async fn hear(
     for (index, (_, word)) in words.iter().enumerate() {
         let _ = write!(input, "{}:{word} ", index + 1);
     }
-    let request = turn::structured(
+    let request = ask::structured(
         &config.assist_model,
         &config.assist_effort,
         "latency",
@@ -146,7 +147,7 @@ pub async fn hear(
         ],
         (800 + words.len()).min(12_000) as u32,
     )?;
-    turn::call(client, &request, Duration::from_secs(30), usage)
+    ask::call(client, &request, Duration::from_secs(30), usage)
         .await
         .map_err(|error| error.replace("The map agent", "Thought splitting"))
 }

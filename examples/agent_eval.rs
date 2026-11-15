@@ -19,7 +19,9 @@
 use openrouter_rs::{api::chat::Message, types::Role};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
-use tacit::agent::{self, Op, Tier, Turn, Usage, brief, health, prompt, turn, wire};
+use tacit::agent::{self, Op, Tier, Turn, brief, health, prompt, turn, wire};
+use tacit::ask::wire::shorten;
+use tacit::ask::{self, Usage};
 use tacit::model::{ParkKind, Session};
 use tacit::organizer::CloudConfig;
 
@@ -480,13 +482,6 @@ fn roots(session: &Session) -> BTreeMap<u64, String> {
     };
     session.thoughts.iter().filter_map(root).collect()
 }
-fn clip(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= max {
-        return flat;
-    }
-    flat.chars().take(max).chain(['…']).collect()
-}
 fn outline(session: &Session) {
     fn branch(session: &Session, parent: Option<&str>, depth: usize) {
         let pad = "  ".repeat(depth + 1);
@@ -504,7 +499,7 @@ fn outline(session: &Session) {
                 println!(
                     "{pad}  - #{} {} [{:?}]",
                     t.id,
-                    clip(t.map_label(), 70),
+                    shorten(t.map_label(), 70),
                     t.role
                 );
             }
@@ -514,7 +509,7 @@ fn outline(session: &Session) {
     println!("{}", session.title);
     branch(session, None, 0);
     for t in session.thoughts.iter().filter(|t| t.category.is_none()) {
-        println!("  UNFILED #{} {}", t.id, clip(&t.text, 70));
+        println!("  UNFILED #{} {}", t.id, shorten(&t.text, 70));
     }
     for p in &session.parked {
         println!(
@@ -522,8 +517,8 @@ fn outline(session: &Session) {
             p.kind,
             p.topic,
             p.thought.id,
-            clip(&p.thought.text, 50),
-            clip(&p.reason, 60)
+            shorten(&p.thought.text, 50),
+            shorten(&p.reason, 60)
         );
     }
     if let Some(c) = &session.charter {
@@ -629,7 +624,7 @@ async fn why(
             Some(choice) => format!(
                 "asked again: finish {:?}, answer {}",
                 choice.finish_reason(),
-                clip(choice.content().unwrap_or("(no text)"), 600)
+                shorten(choice.content().unwrap_or("(no text)"), 600)
             ),
         },
     }
@@ -655,7 +650,7 @@ async fn step(
     let (started, mut usage, mut unread) = (Instant::now(), Usage::default(), vec![]);
     let ask = async |messages: &[Message], budget: u32| -> Result<String, String> {
         let request = turn::request(tier, model, effort, messages.to_vec(), budget)?;
-        let raw = turn::call(client, &request, tier.patience(), &mut usage).await?;
+        let raw = ask::call(client, &request, tier.patience(), &mut usage).await?;
         if wire::read(&raw, session, tier).is_err() {
             unread.push(raw.clone());
         }
@@ -670,7 +665,7 @@ async fn step(
         // One failure ends the run: the rest would only spend credits on the same fault.
         Err(error) => {
             let reason = match unread.last() {
-                Some(raw) => format!("could not read: {}", clip(raw, 4000)),
+                Some(raw) => format!("could not read: {}", shorten(raw, 4000)),
                 None => why(client, config, tier, session, instruction).await,
             };
             return Err(format!("{label}: {error}\n  {reason}"));
@@ -679,7 +674,7 @@ async fn step(
     usage.elapsed = started.elapsed();
     turn.usage = usage;
     for raw in unread.iter().filter(|_| turn.garbled) {
-        println!("{:11}asked again after: {}", "", clip(raw, 4000));
+        println!("{:11}asked again after: {}", "", shorten(raw, 4000));
     }
     let (was, parked) = (roots(session), session.parked.len());
     let outcome = agent::apply(session, &turn.ops, tier, &none);
@@ -738,10 +733,10 @@ async fn step(
         println!("{:11}lost on rebase: {}", "", r.reason);
     }
     if !turn.note.is_empty() {
-        println!("{:11}note: {}", "", clip(&turn.note, 300));
+        println!("{:11}note: {}", "", shorten(&turn.note, 300));
     }
     if let Some(reason) = &turn.escalate {
-        println!("{:11}calls for the steward: {}", "", clip(reason, 200));
+        println!("{:11}calls for the steward: {}", "", shorten(reason, 200));
     }
     Ok(turn)
 }

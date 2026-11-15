@@ -6,6 +6,7 @@
 //! in: name the subject before its parts, name an idea before judging it, judge it before
 //! choosing its branch, settle the aim before the structure and the structure before the reading.
 use super::Tier;
+use crate::ask::schema::{flag, int, list, maybe, object, text};
 use serde_json::{Value, json};
 
 pub const PLACER: &str = concat!(
@@ -156,29 +157,6 @@ pub fn listener_schema() -> Value {
     object(json!({"thoughts":list(thought)}))
 }
 
-/// Strict structured output wants every object closed and every property required.
-pub(crate) fn object(properties: Value) -> Value {
-    let required: Vec<String> = properties
-        .as_object()
-        .map(|fields| fields.keys().cloned().collect())
-        .unwrap_or_default();
-    json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
-}
-pub(crate) fn list(items: Value) -> Value {
-    json!({"type":"array","items":items})
-}
-pub(crate) fn text() -> Value {
-    json!({"type":"string"})
-}
-fn maybe() -> Value {
-    json!({"type":["string","null"]})
-}
-fn int() -> Value {
-    json!({"type":"integer"})
-}
-fn flag() -> Value {
-    json!({"type":"boolean"})
-}
 /// A plain enum with a word for "no change": providers disagree on how to say a nullable one.
 fn role() -> Value {
     json!({"type":"string","enum":["Observation","Question","Tension","Possibility","Keep"]})

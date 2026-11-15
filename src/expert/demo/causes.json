@@ -1,0 +1,32 @@
+{
+  "title": "The double send",
+  "talk": [
+    ["The newsletter went to the whole list twice on Tuesday.", "Newsletter sent twice"],
+    ["The send job timed out and the retry sent everything again.", "Retry sent again"],
+    ["There is no check that a send already happened.", "No sent check"],
+    ["The list doubled after the import and nobody resized the worker.", "Worker not resized"],
+    ["The alert for the timeout goes to a channel we archived.", "Alert to dead channel"],
+    ["The runbook says to retry, it does not say to check first.", "Runbook says retry"],
+    ["Ana will add a sent marker this week.", "Ana adds a sent marker"],
+    ["We had about two hundred unsubscribes.", "200 unsubscribes"]
+  ],
+  "ops": [
+    {"op": "title", "title": "Why the newsletter went out twice"},
+    {"op": "add", "id": "sent-twice", "kind": "problem", "label": "The newsletter went to the whole list twice", "body": "On Tuesday. About two hundred people unsubscribed.", "cites": [14, 21]},
+    {"op": "add", "id": "tools", "kind": "category", "label": "Tools", "parent": "sent-twice"},
+    {"op": "add", "id": "process", "kind": "category", "label": "Process", "parent": "sent-twice"},
+    {"op": "add", "id": "monitoring", "kind": "category", "label": "Monitoring", "parent": "sent-twice"},
+    {"op": "add", "id": "retry-resent", "kind": "cause", "label": "The retry sent everything again", "parent": "tools", "cites": [15]},
+    {"op": "add", "id": "no-check", "kind": "cause", "label": "No check that a send already happened", "parent": "retry-resent", "cites": [16]},
+    {"op": "add", "id": "timed-out", "kind": "cause", "label": "The send job timed out", "parent": "tools", "cites": [15]},
+    {"op": "add", "id": "not-resized", "kind": "cause", "label": "Worker not resized when the list doubled", "parent": "timed-out", "cites": [17]},
+    {"op": "add", "id": "runbook", "kind": "cause", "label": "The runbook says retry, not check first", "parent": "process", "cites": [19]},
+    {"op": "add", "id": "dead-channel", "kind": "cause", "label": "The timeout alert goes to an archived channel", "parent": "monitoring", "cites": [18]},
+    {"op": "add", "id": "sent-marker", "kind": "fix", "label": "Add a sent marker", "attrs": {"owner": "Ana", "due": "2026-11-20"}, "parent": "no-check", "cites": [20]},
+    {"op": "ask", "id": "move-alert", "about": ["dead-channel"], "text": "Who moves the timeout alert to a channel someone reads?", "cites": [18]},
+    {"op": "ask", "id": "fix-runbook", "about": ["runbook"], "text": "Nobody said the runbook will be changed. Should it be?", "cites": [19]}
+  ],
+  "note": "Traced the double send back to its causes, family by family.",
+  "spent": "1 model call and 3050 tokens, $0.0067",
+  "picked": "no-check"
+}

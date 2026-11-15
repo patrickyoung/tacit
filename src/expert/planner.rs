@@ -2,7 +2,9 @@
 //! milestones and risks, with who does what by when and what waits for what. This is all of
 //! it: the loop that runs it is `super::turn`, and the views that draw it are written once
 //! for each family.
-use super::{Attr, Expert, Family, Finding, Kind, LinkKind, Reads, View, finding, ids, leads};
+use super::{
+    Attr, Demo, Expert, Family, Finding, Kind, LinkKind, Reads, View, finding, ids, leads,
+};
 use crate::artifact::{Artifact, Node};
 use crate::model::Session;
 use std::collections::BTreeMap;
@@ -271,5 +273,9 @@ pub static PLANNER: Expert = Expert {
     grounding: GROUNDING,
     checks,
     views: VIEWS,
+    demo: Demo {
+        scene: "plan",
+        made: include_str!("demo/plan.json"),
+    },
     ..Expert::BASE
 };

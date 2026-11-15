@@ -1,0 +1,32 @@
+{
+  "title": "Hosting the new service",
+  "talk": [
+    ["We need to decide how to host the new service by the end of the month, Raj makes the call.", "Hosting decision"],
+    ["Managed Kubernetes gives us autoscaling and the team already knows it.", "Kubernetes: known, scales"],
+    ["But it is about three thousand a month.", "Kubernetes costs 3000"],
+    ["Serverless would cost almost nothing at our volume.", "Serverless is cheap"],
+    ["Cold starts would hurt checkout though, and we would be locked to one vendor.", "Cold starts, lock-in"],
+    ["What matters is the first-year cost and that nobody is woken at night.", "Cost and quiet nights"],
+    ["A single VM is the simplest, but then somebody is on call and nobody wants that.", "A VM means on call"]
+  ],
+  "ops": [
+    {"op": "title", "title": "How to host the new service"},
+    {"op": "add", "id": "hosting", "kind": "decision", "label": "How do we host the new service?", "attrs": {"decider": "Raj", "due": "2026-11-30"}, "cites": [14]},
+    {"op": "add", "id": "first-year-cost", "kind": "criterion", "label": "First-year cost", "parent": "hosting", "cites": [19]},
+    {"op": "add", "id": "quiet-nights", "kind": "criterion", "label": "Nobody is woken at night", "parent": "hosting", "cites": [19]},
+    {"op": "add", "id": "kubernetes", "kind": "option", "label": "Managed Kubernetes", "parent": "hosting", "cites": [15]},
+    {"op": "add", "id": "autoscaling", "kind": "pro", "label": "Autoscaling", "parent": "kubernetes", "cites": [15]},
+    {"op": "add", "id": "team-knows", "kind": "pro", "label": "The team already knows it", "parent": "kubernetes", "cites": [15]},
+    {"op": "add", "id": "three-thousand", "kind": "con", "label": "About three thousand a month", "parent": "kubernetes", "cites": [16]},
+    {"op": "add", "id": "serverless", "kind": "option", "label": "Serverless", "parent": "hosting", "cites": [17]},
+    {"op": "add", "id": "almost-free", "kind": "pro", "label": "Costs almost nothing at our volume", "parent": "serverless", "cites": [17]},
+    {"op": "add", "id": "cold-starts", "kind": "con", "label": "Cold starts would hurt checkout", "parent": "serverless", "cites": [18]},
+    {"op": "add", "id": "lock-in", "kind": "con", "label": "Locked to one vendor", "parent": "serverless", "cites": [18]},
+    {"op": "add", "id": "single-vm", "kind": "option", "label": "A single VM", "parent": "hosting", "cites": [20]},
+    {"op": "add", "id": "simplest", "kind": "pro", "label": "The simplest", "parent": "single-vm", "cites": [20]},
+    {"op": "add", "id": "on-call", "kind": "con", "label": "Somebody is on call, and nobody wants that", "parent": "single-vm", "cites": [20]},
+    {"op": "ask", "id": "how-cold", "about": ["cold-starts"], "text": "How long is a cold start, and how long can checkout wait?", "cites": [18]}
+  ],
+  "note": "Laid out the three ways to host the service and what was said of each.",
+  "spent": "1 model call and 3240 tokens, $0.0071"
+}

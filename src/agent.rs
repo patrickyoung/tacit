@@ -27,7 +27,7 @@ pub mod turn;
 pub mod wire;
 pub mod worker;
 pub use step::{MAX_ROOTS, label};
-pub use turn::{Turn, Usage};
+pub use turn::Turn;
 pub use worker::Worker;
 
 /// One edit to the map. Thoughts are never deleted: they are placed, parked or combined.

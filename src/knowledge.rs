@@ -26,6 +26,7 @@
 //! words ([`Library::find`]), read a note whole before relying on it, follow a link for the
 //! reason it gives in either direction ([`Library::ties`]), and go back to the file a note
 //! was taken from ([`Library::source_of`]).
+use crate::ask::wire::{clean, shorten};
 use crate::timeline;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -135,18 +136,6 @@ pub fn root(base: &Path) -> Option<PathBuf> {
 fn count(n: usize, of: &str) -> String {
     format!("{n} {of}{}", if n == 1 { "" } else { "s" })
 }
-fn flat(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-fn clip(text: &str, max: usize) -> String {
-    let flat = flat(text);
-    if flat.chars().count() <= max {
-        return flat;
-    }
-    let mut cut: String = flat.chars().take(max).collect();
-    cut.push('…');
-    cut
-}
 /// A note's id from whatever names it: `[[k3fa2c|Title]]`, `[k3fa2c]`, a file's name.
 pub fn id_of(text: &str) -> String {
     let named = text.trim().trim_start_matches('[');
@@ -186,7 +175,7 @@ fn seal(page: &str) -> String {
 /// A link's reason as written after it: "— an example of it".
 fn reason(text: &str) -> String {
     let dashes = |c: char| c.is_whitespace() || ['—', '–', '-', ':', '·'].contains(&c);
-    clip(text.trim_start_matches(dashes), WHY)
+    shorten(text.trim_start_matches(dashes), WHY)
 }
 
 impl Note {
@@ -200,8 +189,8 @@ impl Note {
         let mut out = format!(
             "---\nid: {}\ntitle: {}\ntopic: {}\nkeywords: {}\n",
             self.id,
-            flat(&self.title),
-            flat(&self.topic),
+            clean(&self.title),
+            clean(&self.topic),
             self.keywords.join(", "),
         );
         if self.kind != Kind::Idea {
@@ -210,11 +199,11 @@ impl Note {
         let _ = write!(
             out,
             "source: {}\nasset: {}\ncreated: {}\n---\n\n# {}\n\n> {}\n\n{}\n",
-            flat(&self.source),
+            clean(&self.source),
             self.asset,
             self.created,
-            flat(&self.title),
-            flat(&self.gist),
+            clean(&self.title),
+            clean(&self.gist),
             self.body.trim()
         );
         // A link the text makes is not listed again under it.
@@ -235,7 +224,7 @@ impl Note {
                     let _ = write!(out, "- [[{id}]]");
                 }
             }
-            match self.why.get(id).map(|why| flat(why)) {
+            match self.why.get(id).map(|why| clean(why)) {
                 Some(why) if !why.is_empty() => {
                     let _ = writeln!(out, " — {why}");
                 }
@@ -270,7 +259,7 @@ impl Note {
                     "topic" => note.topic = value.into(),
                     "keywords" | "tags" => {
                         let words = value.trim_matches(['[', ']']).split(',');
-                        note.keywords = words.map(flat).filter(|w| !w.is_empty()).collect();
+                        note.keywords = words.map(clean).filter(|w| !w.is_empty()).collect();
                     }
                     "kind" | "type" => {
                         note.kind = match value.to_lowercase().as_str() {
@@ -299,7 +288,7 @@ impl Note {
             let heading = !started && body.is_empty() && gist.is_empty();
             if heading && let Some(title) = text.strip_prefix("# ") {
                 if note.title.is_empty() {
-                    note.title = flat(title);
+                    note.title = clean(title);
                 }
                 continue;
             }
@@ -341,15 +330,15 @@ impl Note {
                 note.links.push(id);
             }
         }
-        note.gist = flat(&gist.join(" "));
+        note.gist = clean(&gist.join(" "));
         if note.title.is_empty() {
             note.title = stem.trim().to_owned();
         }
         if note.gist.is_empty() {
             // The first sentence, as near as punctuation tells.
-            let flat = flat(&note.body);
+            let flat = clean(&note.body);
             let end = flat.find(". ").map_or(flat.len(), |at| at + 1);
-            note.gist = clip(&flat[..end], 220);
+            note.gist = shorten(&flat[..end], 220);
         }
         let own = note.id.clone();
         note.links.retain(|id| *id != own);
@@ -718,8 +707,8 @@ impl Library {
     /// overview says it, or nothing when none was written.
     pub fn outline(&self, topic: &str) -> Option<String> {
         let overview = self.overview(topic)?;
-        let text = clip(&overview.body, OVERVIEW);
-        Some(format!("{}: {text}\n", flat(&overview.title)))
+        let text = shorten(&overview.body, OVERVIEW);
+        Some(format!("{}: {text}\n", clean(&overview.title)))
     }
 
     /// Write `notes` into the folder and take them in.
@@ -785,7 +774,7 @@ impl Library {
                 log.push_str("# What the librarian changed\n\nEvery page it replaced or took out is kept in `history/`, named by the note and the time.\n\n");
             }
             for line in &changes.log {
-                let _ = writeln!(log, "- {} · {}", date(now), flat(line));
+                let _ = writeln!(log, "- {} · {}", date(now), clean(line));
             }
             timeline::atomic_write(&path, log.as_bytes())?;
         }
@@ -945,14 +934,14 @@ impl Library {
     }
     /// The second level: one line of a note, enough to tell whether it bears on a map.
     pub fn card(&self, note: &Note) -> String {
-        let mut out = format!("[{}] {}", note.id, flat(&note.title));
+        let mut out = format!("[{}] {}", note.id, clean(&note.title));
         if note.kind != Kind::Idea {
             out.insert_str(note.id.len() + 2, &format!(" ({})", note.kind.name()));
         }
         if !note.topic.is_empty() {
-            let _ = write!(out, " · {}", flat(&note.topic));
+            let _ = write!(out, " · {}", clean(&note.topic));
         }
-        let _ = write!(out, ": {}", clip(&note.gist, 220));
+        let _ = write!(out, ": {}", shorten(&note.gist, 220));
         if !note.links.is_empty() {
             let links: Vec<&str> = note.links.iter().take(4).map(String::as_str).collect();
             let _ = write!(out, " · see {}", links.join(", "));
@@ -961,12 +950,12 @@ impl Library {
     }
     /// The third level: the whole note, and the cards of the notes it is linked with.
     pub fn full(&self, note: &Note) -> String {
-        let mut out = format!("[{}] {}\n", note.id, flat(&note.title));
-        let _ = write!(out, "Topic: {}", flat(&note.topic));
+        let mut out = format!("[{}] {}\n", note.id, clean(&note.title));
+        let _ = write!(out, "Topic: {}", clean(&note.topic));
         if !note.source.is_empty() {
-            let _ = write!(out, " · from {}", flat(&note.source));
+            let _ = write!(out, " · from {}", clean(&note.source));
         }
-        let _ = writeln!(out, "\n{}", clip(&note.body, BODY));
+        let _ = writeln!(out, "\n{}", shorten(&note.body, BODY));
         let to = note.links.iter().filter_map(|id| self.get(id));
         let from = self.linked_from(&note.id);
         for (heading, notes) in [("Links to", to.collect()), ("Linked from", from)] {
@@ -1001,7 +990,7 @@ impl Library {
         let (mut out, mut ids) = (String::new(), vec![]);
         for words in phrases
             .iter()
-            .map(|p| clip(p, 120))
+            .map(|p| shorten(p, 120))
             .filter(|p| !p.is_empty())
         {
             let notes = self.find(&words, FOUND);
@@ -1035,7 +1024,7 @@ impl Library {
         let (mut out, mut opened) = (String::new(), vec![]);
         for name in wanted
             .iter()
-            .map(|name| flat(name))
+            .map(|name| clean(name))
             .filter(|n| !n.is_empty())
         {
             let titled = |note: &&Note| note.title.eq_ignore_ascii_case(&name);
@@ -1065,7 +1054,7 @@ impl Library {
                 if let Some(overview) = self.overview(topic)
                     && seen.insert(overview.id.clone())
                 {
-                    let _ = writeln!(out, "Overview: {}", clip(&overview.body, BODY));
+                    let _ = writeln!(out, "Overview: {}", shorten(&overview.body, BODY));
                 }
                 for note in notes.iter().take(TOPIC_CARDS) {
                     let _ = writeln!(out, "{}", self.card(note));

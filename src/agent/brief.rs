@@ -2,6 +2,7 @@
 //! the session's JSON. Small enough to send every few seconds.
 use super::turn::Stands;
 use super::{MAX_ROOTS, Tier, health};
+use crate::ask::wire::shorten;
 use crate::knowledge::{Kind, Library, Note};
 use crate::model::{ParkKind, Session, Thought};
 use std::collections::BTreeSet;
@@ -21,16 +22,6 @@ const OVERVIEWS: usize = 2;
 /// How many more notes are asked for than shown, since only ideas are.
 const SPARE: usize = 6;
 
-/// One line of someone's words, however long they spoke.
-fn clip(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= max {
-        return flat;
-    }
-    let mut cut: String = flat.chars().take(max).collect();
-    cut.push('…');
-    cut
-}
 /// Thoughts on the map with no branch, oldest first, leaving alone captures still being split.
 pub fn waiting(session: &Session, holds: &BTreeSet<u64>) -> Vec<u64> {
     let mut ids: Vec<u64> = session
@@ -79,12 +70,12 @@ fn subject(session: &Session, out: &mut String, narrative: &str) {
         or(&charter.principle)
     );
     if !narrative.is_empty() {
-        let _ = writeln!(out, "Narrative so far: {}", clip(narrative, 900));
+        let _ = writeln!(out, "Narrative so far: {}", shorten(narrative, 900));
     }
     if !session.directions.is_empty() {
         out.push_str("\nGUIDANCE\n");
         for direction in &session.directions {
-            let _ = writeln!(out, "- {}", clip(direction, 400));
+            let _ = writeln!(out, "- {}", shorten(direction, 400));
         }
     }
 }
@@ -172,7 +163,7 @@ pub fn place(
     let mut out = String::new();
     subject(session, &mut out, "");
     outline(session, &mut out, MAX_ROOTS, &|t, _, out| {
-        let _ = writeln!(out, "{}", clip(t.map_label(), 80));
+        let _ = writeln!(out, "{}", shorten(t.map_label(), 80));
     });
     if !session.parked.is_empty() {
         out.push_str("\nPARKED\n");
@@ -188,7 +179,7 @@ pub fn place(
                         "#{} later · topic {:?} · said: {:?}",
                         p.thought.id,
                         p.topic,
-                        clip(&p.thought.text, 240)
+                        shorten(&p.thought.text, 240)
                     );
                     continue;
                 }
@@ -221,7 +212,7 @@ pub fn place(
                 "#{} in {}: {:?}",
                 t.id,
                 t.category.as_deref().unwrap_or_default(),
-                clip(&t.text, 320)
+                shorten(&t.text, 320)
             );
         }
     }
@@ -232,7 +223,7 @@ pub fn place(
         } else {
             ""
         };
-        let _ = writeln!(out, "#{}{wanted}: {:?}", t.id, clip(&t.text, 1500));
+        let _ = writeln!(out, "#{}{wanted}: {:?}", t.id, shorten(&t.text, 1500));
     }
     strains(session, &mut out, stands, false);
     Some((out, targets))
@@ -259,7 +250,7 @@ fn whole(session: &Session, holds: &BTreeSet<u64>, user: bool) -> String {
     }
     let said = |t: &Thought, pad: &str, out: &mut String| {
         if worded.contains(&t.id) {
-            let _ = writeln!(out, "{pad}     said: {:?}", clip(&t.text, 420));
+            let _ = writeln!(out, "{pad}     said: {:?}", shorten(&t.text, 420));
         }
     };
     let mut out = String::new();
@@ -275,7 +266,7 @@ fn whole(session: &Session, holds: &BTreeSet<u64>, user: bool) -> String {
                     flags.push_str(flag);
                 }
             }
-            let _ = writeln!(out, "{} · {:?}{flags}", clip(t.map_label(), 80), t.role);
+            let _ = writeln!(out, "{} · {:?}{flags}", shorten(t.map_label(), 80), t.role);
             said(t, pad, out);
         },
     );
@@ -288,7 +279,7 @@ fn whole(session: &Session, holds: &BTreeSet<u64>, user: bool) -> String {
         out.push_str("\nUNFILED\n");
         for t in unfiled {
             let wanted = if t.kept || t.pinned { " · kept" } else { "" };
-            let _ = writeln!(out, "#{}{wanted}: {:?}", t.id, clip(&t.text, 1200));
+            let _ = writeln!(out, "#{}{wanted}: {:?}", t.id, shorten(&t.text, 1200));
         }
     }
     if !session.parked.is_empty() {
@@ -305,11 +296,11 @@ fn whole(session: &Session, holds: &BTreeSet<u64>, user: bool) -> String {
                 p.thought.id,
                 kind(p.kind),
                 p.topic,
-                clip(p.thought.map_label(), 80)
+                shorten(p.thought.map_label(), 80)
             );
             if user || !p.held {
                 if !p.reason.trim().is_empty() {
-                    let _ = writeln!(out, "     why: {}", clip(&p.reason, 200));
+                    let _ = writeln!(out, "     why: {}", shorten(&p.reason, 200));
                 }
                 said(&p.thought, "", &mut out);
             }
@@ -507,7 +498,7 @@ pub fn listen(session: &Session) -> String {
     if !said.is_empty() {
         out.push_str("\nJUST SAID\n");
         for t in &said[said.len().saturating_sub(4)..] {
-            let _ = writeln!(out, "- {:?}", clip(&t.text, 240));
+            let _ = writeln!(out, "- {:?}", shorten(&t.text, 240));
         }
     }
     out

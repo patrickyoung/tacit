@@ -3232,7 +3232,6 @@ dependencies = [
  "blake3",
  "hound",
  "openrouter-rs",
- "png",
  "rune",
  "serde",
  "serde_json",

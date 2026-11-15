@@ -3,7 +3,7 @@
 //! Text and documents are read on this machine. Audio and video are decoded by ffmpeg and
 //! transcribed by Hex, also on this machine. Images, scanned PDFs and video without speech are
 //! read by a model, as is any text too long to go onto the map word for word.
-use crate::agent::{Usage, turn, wire};
+use crate::ask::{self, Usage, wire};
 use crate::{organizer::CloudConfig, timeline};
 use base64::Engine as _;
 use openrouter_rs::{
@@ -283,9 +283,8 @@ impl Reader {
     ) -> Option<Result<String, String>> {
         let (runtime, (config, client)) = (self.runtime.as_ref()?, self.cloud.as_ref()?);
         Some(
-            ask(config).and_then(|request| {
-                runtime.block_on(turn::call(client, &request, patience, usage))
-            }),
+            ask(config)
+                .and_then(|request| runtime.block_on(ask::call(client, &request, patience, usage))),
         )
     }
     fn words(
@@ -410,7 +409,7 @@ impl Reader {
                 "FILE: {name}\nThis is {what}. Write at most {limit} statements."
             )),
         );
-        let request = turn::structured(
+        let request = ask::structured(
             &config.read_model,
             &config.read_effort,
             "throughput",
@@ -428,7 +427,7 @@ impl Reader {
             8_000,
         )?;
         let raw = runtime
-            .block_on(turn::call(
+            .block_on(ask::call(
                 client,
                 &request,
                 Duration::from_secs(180),
@@ -669,10 +668,10 @@ fn speech(
             )
         });
         // Under a tenth of a second is the tail of the cut, not speech.
-        if crate::voice::wav_info(part).is_ok_and(|(samples, _)| samples < 1600) {
+        if crate::hex::wav_info(part).is_ok_and(|(samples, _)| samples < 1600) {
             continue;
         }
-        let (text, _) = crate::voice::transcribe_file(part).map_err(|error| {
+        let (text, _) = crate::hex::transcribe_file(part).map_err(|error| {
             format!(
                 "{} · {name} is kept",
                 error.replace("; audio remains saved", "")

@@ -3,8 +3,8 @@
 //! lands in, what waits on another team, and what was done about each risk. A definition
 //! only: the loop that runs it is `super::turn`.
 use super::{
-    Attr, Expert, Family, Finding, Kind, LinkKind, Reads, View, ahead, asked, count, finding, ids,
-    of,
+    Attr, Demo, Expert, Family, Finding, Kind, LinkKind, Reads, View, ahead, asked, count, finding,
+    ids, of,
 };
 use crate::artifact::{Artifact, Node};
 use crate::model::Session;
@@ -379,5 +379,9 @@ pub static INCREMENT: Expert = Expert {
     checks,
     signs: Some(("team", "confidence")),
     views: VIEWS,
+    demo: Demo {
+        scene: "increment",
+        made: include_str!("demo/increment.json"),
+    },
     ..Expert::BASE
 };

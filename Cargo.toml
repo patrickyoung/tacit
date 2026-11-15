@@ -28,8 +28,6 @@ opt-level = 1
 
 [dev-dependencies]
 tempfile = "3"
-# A one-pixel picture for the journal test of an older session's recorded frames.
-png = "0.18"
 
 # The journal hashes every event it keeps.
 [profile.dev.package.blake3]

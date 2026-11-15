@@ -1,0 +1,23 @@
+{
+  "title": "The four-day week",
+  "talk": [
+    ["I want to pilot a four-day week in support, starting in January.", "Pilot a four-day week"],
+    ["Burnout is the top reason people leave, five of the last seven said so.", "Burnout drives leaving"],
+    ["Monday to Thursday, with a rota so that Fridays are still covered.", "Rota covers Fridays"],
+    ["We measure response time and customer satisfaction against this quarter.", "Measure against this quarter"],
+    ["Three months, then we decide whether to keep it.", "Three months, then decide"],
+    ["Helen has to sign off the rota change by mid December.", "Helen signs off the rota"]
+  ],
+  "ops": [
+    {"op": "title", "title": "A four-day week in support: a pilot"},
+    {"op": "add", "id": "summary", "kind": "summary", "label": "Summary", "body": "Support pilots a four-day week from January for three months. The team works Monday to Thursday and a rota keeps Fridays covered. Response time and customer satisfaction are measured against this quarter, and then it is decided whether to keep it.", "cites": [14, 16, 17, 18]},
+    {"op": "add", "id": "why-now", "kind": "section", "label": "Why now", "body": "Burnout is the top reason people leave support. Five of the last seven who left said so.", "cites": [15]},
+    {"op": "add", "id": "proposal", "kind": "section", "label": "What is proposed", "body": "A four-day week in support, starting in January.\n\nThe team works Monday to Thursday. A rota keeps Fridays covered, so customers see no change.", "cites": [14, 16]},
+    {"op": "add", "id": "measure", "kind": "section", "label": "How we will know", "body": "Response time and customer satisfaction, measured against this quarter. The pilot runs three months, and then it is decided whether to keep it.", "cites": [17, 18]},
+    {"op": "add", "id": "needs", "kind": "section", "label": "What we need", "body": "Helen signs off the rota change by mid December.", "cites": [19]},
+    {"op": "ask", "id": "which-day", "about": ["needs"], "text": "Which day in December is the rota change needed by?", "cites": [19]},
+    {"op": "ask", "id": "who-decides", "about": ["measure"], "text": "Who decides after three months whether to keep it?", "cites": [18]}
+  ],
+  "note": "Wrote the proposal up as a brief of a summary and four sections.",
+  "spent": "1 model call and 2890 tokens, $0.0063"
+}

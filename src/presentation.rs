@@ -181,10 +181,7 @@ impl crate::timeline::Projection {
             })
             .unwrap_or_else(|| {
                 // A session authored in another renderer still gets a useful Rune view.
-                let mut scene = Scene {
-                    garden: Garden::settled(&self.session),
-                    ..Scene::default()
-                };
+                let mut scene = Scene::default();
                 for (slot, category) in self
                     .session
                     .categories
@@ -253,17 +250,6 @@ impl crate::timeline::Journal {
             self.append(at_ms, Event::Transaction { events })?;
         }
         Ok(())
-    }
-    /// Commit a displayed scene and its original pixels with one durable append.
-    pub fn present_pixels(
-        &mut self,
-        at_ms: u64,
-        scene: Scene,
-        frame: crate::timeline::PixelFrame,
-    ) -> io::Result<()> {
-        let mut events = self.presentation_events(scene)?;
-        events.push(Event::Pixels { frame });
-        self.append(at_ms, Event::Transaction { events })
     }
     fn presentation_events(&self, scene: Scene) -> io::Result<Vec<Event>> {
         let mut events = Vec::new();

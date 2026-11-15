@@ -2,14 +2,11 @@
 //! schema in `prompt` asks for it; here it is tidied and put in the order a mapper would make
 //! the edits. Tidying is generous, because a refused edit costs the speaker another round trip.
 use super::{Op, Tier};
+use crate::ask::wire::{bare, clip, first, lenient, slug, some};
 use crate::model::{ParkKind, Relationship, Role, Session};
-use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
 
-/// Models write null where a list or a group is empty.
-fn lenient<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
-    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
-}
 /// A role by name. "Keep", null or a word that is no role leaves the thought's role alone.
 fn role<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Role>, D::Error> {
     let name = Option::<String>::deserialize(d)?.unwrap_or_default();
@@ -168,16 +165,6 @@ pub struct Reply {
     pub remember: bool,
 }
 
-fn clean(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-fn some(text: Option<String>) -> Option<String> {
-    text.map(|t| clean(&t)).filter(|t| !t.is_empty())
-}
-fn clip(text: &str, max: usize) -> String {
-    let cut: String = clean(text).chars().take(max).collect();
-    cut.trim_end().to_owned()
-}
 /// A label is keywords: keep the whole words that fit.
 fn fit(text: &str, words: usize, chars: usize) -> String {
     let mut out = String::new();
@@ -216,34 +203,6 @@ fn reason(text: &str, kind: ParkKind) -> String {
     }
     .into()
 }
-/// A branch ID from whatever the model called it.
-pub fn slug(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.trim().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.truncate(60);
-    let out = out.trim_end_matches('-');
-    if out.is_empty() {
-        "branch".into()
-    } else {
-        out.into()
-    }
-}
-/// The ID inside `[team-trust] Team trust`, `[team-trust]` or `team-trust`.
-fn bare(id: &str) -> String {
-    let id = id.trim();
-    let inner = id.strip_prefix('[').and_then(|rest| rest.split_once(']'));
-    inner
-        .map_or(id, |(inner, _)| inner)
-        .trim_matches(['[', ']', '#', ' '])
-        .to_owned()
-}
-
 /// New branches get slug IDs whatever the model wrote, and every reference follows.
 struct Ids<'a> {
     session: &'a Session,
@@ -255,7 +214,7 @@ impl<'a> Ids<'a> {
         for g in grow {
             let raw = bare(&g.id);
             if !session.categories.iter().any(|c| c.id == raw) {
-                let id = slug(if raw.is_empty() { &g.name } else { &raw });
+                let id = slug(if raw.is_empty() { &g.name } else { &raw }, "branch");
                 new.insert(raw, id);
             }
         }
@@ -270,7 +229,7 @@ impl<'a> Ids<'a> {
         if let Some(id) = self.new.get(&raw) {
             return id.clone();
         }
-        let guess = slug(&raw);
+        let guess = slug(&raw, "branch");
         if known(&guess) || self.new.values().any(|id| *id == guess) {
             return guess;
         }
@@ -307,27 +266,7 @@ impl<'a> Ids<'a> {
     }
 }
 
-/// The first object in an answer. A model sometimes fences it, introduces it, or says it twice.
-pub(crate) fn first<T: DeserializeOwned>(raw: &str) -> Option<T> {
-    let object = &raw[raw.find('{')?..];
-    let mut values = serde_json::Deserializer::from_str(object).into_iter();
-    values.next()?.ok()
-}
-/// The notes and topics an answer asks to read before it says anything else.
-pub fn open(raw: &str) -> Vec<String> {
-    #[derive(Deserialize)]
-    struct Wanted {
-        #[serde(rename = "OPEN", default, deserialize_with = "lenient")]
-        open: Vec<String>,
-    }
-    let wanted = first::<Wanted>(raw).map(|wanted| wanted.open);
-    let named = |name: &String| !name.trim().is_empty();
-    wanted
-        .unwrap_or_default()
-        .into_iter()
-        .filter(named)
-        .collect()
-}
+/// An answer of `tier` as edits to the map of `session`.
 pub fn read(raw: &str, session: &Session, tier: Tier) -> Result<Reply, String> {
     match tier {
         Tier::Place => first(raw).map(|wire| placement(wire, session)),

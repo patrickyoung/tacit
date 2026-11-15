@@ -3,7 +3,10 @@
 //! planner it is a definition and nothing more. It leans on what the planner barely uses: a
 //! link that may lead back to where it began, and a view that draws links
 //! (`Family::Graph`).
-use super::{Attr, Expert, Family, Finding, Kind, LinkKind, Reads, View, finding, ids, leads};
+use super::{
+    Attr, Demo, Expert, Family, Finding, Kind, LinkKind, Reads, Rule, View, Wants, finding, ids,
+    leads,
+};
 use crate::artifact::{Artifact, Node};
 use crate::model::Session;
 use std::collections::BTreeSet;
@@ -131,6 +134,34 @@ const GROUNDING: &str =
 ///
 /// As with the planner, whether a question asks about a node is read from what the question
 /// is about, never from its words.
+const RULES: &[Rule] = &[
+    // A trigger is where the process begins, and a stage is no point of it.
+    Rule {
+        strain: "unreached",
+        kinds: &["step", "decision", "outcome"],
+        wants: Wants::To("then"),
+        asked: true,
+        says: "Nothing leads to these and no question asks what does",
+        advice: "Link what comes before each to it with then, as it was said, or ask what leads to them in one question about all of them.",
+        ..Rule::BASE
+    },
+    Rule {
+        strain: "one_way",
+        kinds: &["decision"],
+        wants: Wants::Ties {
+            links: &["then"],
+            to: false,
+            least: 2,
+            most: usize::MAX,
+        },
+        asked: true,
+        says: "These decisions have fewer than two ways on and no question asks what else can happen",
+        advice: "Link each to what follows each answer with then, labelled with that answer, or ask what happens otherwise in a question about the decision.",
+        ..Rule::BASE
+    },
+];
+/// What the rules cannot say, or what is found after something they cannot say: findings come
+/// in one order, the rules' first.
 fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
     let of = |kind: &'static str| artifact.nodes.iter().filter(move |node| node.kind == kind);
     let asked = |node: &Node| {
@@ -141,13 +172,7 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
     };
     let then = || artifact.links.iter().filter(|link| link.kind == "then");
     let ways = |node: &Node| then().filter(|link| link.from == node.id).count();
-    let reached = |node: &Node| then().any(|link| link.to == node.id);
 
-    // A trigger is where the process begins, and a stage is no point of it.
-    let follows = |node: &&Node| ["step", "decision", "outcome"].contains(&node.kind.as_str());
-    let unreached = artifact.nodes.iter().filter(follows);
-    let unreached = unreached.filter(|node| !reached(node) && !asked(node));
-    let one_way = of("decision").filter(|node| ways(node) < 2 && !asked(node));
     // A way on that names no answer cannot be followed, whatever is asked about the decision.
     let blank = |node: &Node| then().any(|link| link.from == node.id && link.label.is_empty());
     let unnamed = of("decision").filter(|node| blank(node));
@@ -172,18 +197,6 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
     let thin = of("stage").filter(|node| artifact.children(Some(&node.id)).count() < 2);
 
     let found = [
-        finding(
-            "unreached",
-            ids(unreached),
-            "Nothing leads to these and no question asks what does",
-            "Link what comes before each to it with then, as it was said, or ask what leads to them in one question about all of them.",
-        ),
-        finding(
-            "one_way",
-            ids(one_way),
-            "These decisions have fewer than two ways on and no question asks what else can happen",
-            "Link each to what follows each answer with then, labelled with that answer, or ask what happens otherwise in a question about the decision.",
-        ),
         finding(
             "unnamed_way",
             ids(unnamed),
@@ -223,7 +236,12 @@ pub static DESIGNER: Expert = Expert {
     links: LINKS,
     builder: BUILDER,
     grounding: GROUNDING,
+    rules: RULES,
     checks,
     views: VIEWS,
+    demo: Demo {
+        scene: "process",
+        made: include_str!("demo/process.json"),
+    },
     ..Expert::BASE
 };

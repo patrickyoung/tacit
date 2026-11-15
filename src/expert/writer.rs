@@ -1,7 +1,7 @@
 //! The writer: talk about a subject becomes a brief: a summary and the sections under it,
 //! written as prose someone else can read cold. A definition only: the loop that runs it is
 //! `super::turn`.
-use super::{Expert, Family, Finding, Kind, View, asked, finding, ids, lacking, of};
+use super::{Demo, Expert, Family, Finding, Kind, View, asked, finding, ids, lacking, of};
 use crate::artifact::Artifact;
 use crate::model::Session;
 
@@ -94,5 +94,9 @@ pub static WRITER: Expert = Expert {
     grounding: GROUNDING,
     checks,
     views: VIEWS,
+    demo: Demo {
+        scene: "brief",
+        made: include_str!("demo/brief.json"),
+    },
     ..Expert::BASE
 };

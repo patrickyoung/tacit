@@ -1,0 +1,30 @@
+{
+  "title": "The roastery",
+  "talk": [
+    ["Our regulars love the single-origin roasts, we sell out most weekends.", "Roasts sell out"],
+    ["We have one roaster and only Maya can run it.", "Only Maya roasts"],
+    ["Subscriptions are growing, more people want beans sent to their door.", "Subscriptions growing"],
+    ["The chain down the road sells beans cheaper than we ever could.", "Chain sells cheaper"],
+    ["Shipping costs keep rising.", "Shipping costs rise"],
+    ["We should train Jo on the roaster.", "Train Jo to roast"],
+    ["We have eleven thousand followers on Instagram and we never sell through it.", "Unused following"],
+    ["Green coffee is up thirty percent this year.", "Green coffee up 30%"]
+  ],
+  "ops": [
+    {"op": "title", "title": "Where the roastery stands"},
+    {"op": "add", "id": "loved-roasts", "kind": "strength", "label": "Single-origin roasts the regulars love", "body": "They sell out most weekends.", "cites": [14]},
+    {"op": "add", "id": "following", "kind": "strength", "label": "Eleven thousand followers on Instagram", "cites": [20]},
+    {"op": "add", "id": "one-roaster", "kind": "weakness", "label": "One roaster, and only Maya can run it", "cites": [15]},
+    {"op": "add", "id": "no-social-sales", "kind": "weakness", "label": "Nothing is sold through Instagram", "cites": [20]},
+    {"op": "add", "id": "subscriptions", "kind": "opportunity", "label": "Subscriptions are growing", "body": "More people want beans sent to their door.", "cites": [16]},
+    {"op": "add", "id": "sell-to-followers", "kind": "opportunity", "label": "Sell to the following that is already there", "cites": [20]},
+    {"op": "add", "id": "cheap-chain", "kind": "threat", "label": "The chain down the road sells beans cheaper", "cites": [17]},
+    {"op": "add", "id": "shipping", "kind": "threat", "label": "Shipping costs keep rising", "cites": [18]},
+    {"op": "add", "id": "green-coffee", "kind": "threat", "label": "Green coffee is up thirty percent this year", "cites": [21]},
+    {"op": "add", "id": "train-jo", "kind": "response", "label": "Train Jo on the roaster", "body": "Answers the weakness that only Maya can roast.", "cites": [19, 15]},
+    {"op": "ask", "id": "second-roaster", "about": ["one-roaster", "subscriptions"], "text": "Can one roaster keep up if subscriptions keep growing?", "cites": [15, 16]},
+    {"op": "ask", "id": "price", "about": ["cheap-chain", "green-coffee"], "text": "Nobody said what to do about price. Hold it, or raise it?", "cites": [17, 21]}
+  ],
+  "note": "Set out the roastery's strengths, weaknesses, opportunities and threats.",
+  "spent": "1 model call and 2960 tokens, $0.0064"
+}

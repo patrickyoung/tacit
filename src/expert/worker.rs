@@ -7,8 +7,8 @@
 //! journal. The user can also ask for a review alone. A review that fails costs the build
 //! nothing: what was built stands.
 use super::{Calendar, Expert, Job, Part, Progress, build, critic, turn};
-use crate::agent::Usage;
 use crate::artifact::{Artifact, Remark};
+use crate::ask::Usage;
 use crate::ingest::Reader;
 use crate::knowledge::Library;
 use crate::model::Session;

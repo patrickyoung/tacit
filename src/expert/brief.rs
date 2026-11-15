@@ -4,6 +4,7 @@
 //! sections by name.
 use super::{Calendar, Expert, Finding, day, kept};
 use crate::artifact::{Artifact, Node, Remark};
+use crate::ask::wire::shorten;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -39,15 +40,6 @@ pub struct Reading<'a> {
     pub review: &'a [Remark],
 }
 
-fn clip(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= max {
-        return flat;
-    }
-    let mut cut: String = flat.chars().take(max).collect();
-    cut.push('…');
-    cut
-}
 fn cites(out: &mut String, cites: &[u64]) {
     if !cites.is_empty() {
         out.push_str(" · cites");
@@ -134,7 +126,7 @@ pub fn standing(out: &mut String, expert: &Expert, artifact: &Artifact, informed
         out.push_str("\nGUIDANCE\n");
     }
     for direction in &artifact.directions {
-        let _ = writeln!(out, "- {}", clip(direction, TOLD));
+        let _ = writeln!(out, "- {}", shorten(direction, TOLD));
     }
 }
 
@@ -178,7 +170,7 @@ pub fn alongside(expert: &Expert, others: &[Arc<Artifact>]) -> String {
             }
             cites(&mut line, &each.cites);
             if !each.body.is_empty() {
-                let _ = write!(line, " · {:?}", clip(&each.body, GIST));
+                let _ = write!(line, " · {:?}", shorten(&each.body, GIST));
             }
             used += line.chars().count() + 1;
             if used > share && shown > 0 {
@@ -235,7 +227,7 @@ pub fn write(
         out.push_str("\nRECENT\n");
     }
     for (id, words) in reading.recent {
-        let _ = writeln!(out, "#{id}: {:?}", clip(words, SPOKEN));
+        let _ = writeln!(out, "#{id}: {:?}", shorten(words, SPOKEN));
     }
     if let Some(instruction) = reading.instruction {
         let _ = writeln!(out, "\nINSTRUCTION\n{}", instruction.trim());
@@ -260,7 +252,7 @@ pub fn write(
             let _ = writeln!(out, "Said on {}:", day::full(day));
             at = Some(day);
         }
-        let _ = writeln!(out, "#{id}: {:?}", clip(words, SPOKEN));
+        let _ = writeln!(out, "#{id}: {:?}", shorten(words, SPOKEN));
     }
     match reading.later {
         0 => {}

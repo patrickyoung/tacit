@@ -7,16 +7,13 @@
 //! What is kept is the user's to say, so an answer is heard on it only in a turn made on their
 //! instruction.
 use super::{Expert, Kind, Reads, Shown, day};
-use crate::agent::wire::first;
 use crate::artifact::{self, Artifact, Link, Node, Op, Question};
+use crate::ask::wire::{bare, clip, first, lenient, slug, some};
 use crate::knowledge::id_of;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn lenient<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
-    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
-}
 /// The thoughts cited, however they were written: `12`, `"12"` or `"#12"`, one or a list. One
 /// that cannot be read is passed over, and one named twice counts once.
 fn numbers<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u64>, D::Error> {
@@ -183,17 +180,6 @@ struct Answer {
     title: Option<String>,
 }
 
-fn clean(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-fn some(text: Option<String>) -> Option<String> {
-    text.map(|text| clean(&text))
-        .filter(|text| !text.is_empty())
-}
-fn clip(text: &str, max: usize) -> String {
-    let cut: String = clean(text).chars().take(max).collect();
-    cut.trim_end().to_owned()
-}
 /// A node's longer text: its lines kept, cut where an artifact stops holding it.
 fn body(text: &str) -> String {
     let cut: String = text.trim().chars().take(artifact::MAX_BODY).collect();
@@ -203,34 +189,6 @@ fn body(text: &str) -> String {
 fn word(text: &str) -> String {
     text.trim().to_lowercase()
 }
-/// A name as an id is written, or `spare` when nothing of it can be one.
-fn slug(text: &str, spare: &str) -> String {
-    let mut out = String::new();
-    for c in text.trim().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.truncate(60);
-    let out = out.trim_end_matches('-');
-    if out.is_empty() {
-        spare.into()
-    } else {
-        out.into()
-    }
-}
-/// The id inside `[sign-lease] task: Sign the lease`, `[sign-lease]` or `sign-lease`.
-fn bare(id: &str) -> String {
-    let id = id.trim();
-    let inner = id.strip_prefix('[').and_then(|rest| rest.split_once(']'));
-    inner
-        .map_or(id, |(inner, _)| inner)
-        .trim_matches(['[', ']', '#', ' '])
-        .to_owned()
-}
-
 /// A span as the vocabulary writes it: in lower case, and without the "about" an estimate is
 /// said with, so that `About a week` is `1 week`. What does not come to a span stays as it was
 /// written, for its refusal to name.

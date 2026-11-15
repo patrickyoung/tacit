@@ -10,8 +10,8 @@
 //! it was not shown is not kept.
 use super::turn::Ask;
 use super::{Calendar, Expert, brief, day, prompt, said};
-use crate::agent::prompt::{list, object, text};
 use crate::artifact::{self, Artifact, Remark};
+use crate::ask::schema::{list, object, text};
 use crate::model::Session;
 use openrouter_rs::{
     api::chat::{ChatCompletionRequest, Message},
@@ -194,7 +194,7 @@ pub fn read(
     said: &BTreeMap<u64, &str>,
     from: u64,
 ) -> Option<Vec<Remark>> {
-    let answer: Answer = crate::agent::wire::first(raw)?;
+    let answer: Answer = crate::ask::wire::first(raw)?;
     let shown = |id: &u64| (from..artifact.seen).contains(id) && said.contains_key(id);
     let judged = |id: &String| {
         let rests = |node: &artifact::Node| node.cites.is_empty() || node.cites.iter().any(shown);
@@ -274,7 +274,7 @@ pub fn request(
     effort: &str,
     messages: Vec<Message>,
 ) -> Result<ChatCompletionRequest, String> {
-    crate::agent::turn::structured(
+    crate::ask::structured(
         model,
         effort,
         "throughput",

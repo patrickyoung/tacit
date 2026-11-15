@@ -253,7 +253,7 @@ fn turn(
         // An answer that asks to read is no answer yet: nothing in it is applied, and the
         // turn is asked again with the notes in hand.
         let wanted = match library {
-            Some(_) if consults < CONSULTS => crate::agent::wire::open(&raw),
+            Some(_) if consults < CONSULTS => crate::ask::wire::open(&raw),
             _ => vec![],
         };
         if let (Some(library), false) = (library, wanted.is_empty()) {
@@ -534,7 +534,7 @@ pub fn request(
     messages: Vec<Message>,
 ) -> Result<ChatCompletionRequest, String> {
     let schema = prompt::schema(expert, directed, informed);
-    crate::agent::turn::structured(
+    crate::ask::structured(
         model,
         effort,
         "throughput",
@@ -544,8 +544,8 @@ pub fn request(
         BUDGET,
     )
 }
-/// A failed call in this expert's name. The call is the map agent's (`crate::agent::turn::call`),
-/// and so are its words.
+/// A failed call in this expert's name. The call is the kit's (`crate::ask::call`), which speaks in
+/// the map agent's name.
 pub fn reword(expert: &Expert, error: &str) -> String {
     error
         .replace("The map agent", &expert.who())

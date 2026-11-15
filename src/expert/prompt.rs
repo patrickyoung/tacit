@@ -11,7 +11,7 @@
 //! `crate::agent::prompt`, the field names sort into the order an expert thinks in: the aim
 //! before the nodes, what a node rests on before its name, the nodes before what joins them.
 use super::{Attr, Expert, all, either};
-use crate::agent::prompt::{list, object, text};
+use crate::ask::schema::{list, object, text};
 use serde_json::{Value, json};
 use std::fmt::Write;
 

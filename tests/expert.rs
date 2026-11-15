@@ -4341,6 +4341,7 @@ fn every_expert_is_offered_in_its_place_and_keeps_an_artifact_of_its_own() {
         [
             ("planner", "plan"),
             ("increment-planner", "increment"),
+            ("okrs", "okrs"),
             ("roadmapper", "roadmap"),
             ("process-designer", "process"),
             ("minute-taker", "minutes"),
@@ -4810,6 +4811,116 @@ fn a_retrospective_wants_each_pain_addressed_and_each_action_owned() {
         ),
     ];
     assert_eq!(wants(&RETRO, &asked), NOTHING);
+}
+
+/// An objective that is owned.
+fn goal(id: &str) -> Op {
+    with(&[("owner", "Mira")], node(id, "objective", id, None, &[1]))
+}
+/// A key result under an objective, with its target and its owner.
+fn result(id: &str, under: &str) -> Op {
+    let held = [("from", "31%"), ("to", "50%"), ("owner", "Sam")];
+    with(&held, node(id, "key_result", id, Some(under), &[1]))
+}
+/// OKRs their expert finds nothing wanting in: an objective with two measured key results.
+fn aims() -> Vec<Op> {
+    vec![
+        goal("onboarding"),
+        result("activation", "onboarding"),
+        result("speed", "onboarding"),
+    ]
+}
+/// What the goal setter finds wanting in the OKRs after these edits more.
+fn aimed(more: &[Op]) -> Vec<String> {
+    use expert::okrs::OKRS;
+    wants(&OKRS, &[aims(), more.to_vec()].concat())
+}
+
+#[test]
+fn an_objective_has_two_to_five_key_results() {
+    assert_eq!(aimed(&[]), NOTHING);
+    // One key result is too few, until a question asks what else would show it reached.
+    let thin = [goal("trust"), result("referrals", "trust")];
+    assert_eq!(aimed(&thin), ["few_results: trust"]);
+    let more = ask("more", &["trust"], "What else would show it?", &[1]);
+    assert_eq!(aimed(&[thin.to_vec(), vec![more]].concat()), NOTHING);
+    let second = result("signups", "trust");
+    assert_eq!(aimed(&[thin.to_vec(), vec![second]].concat()), NOTHING);
+    // Six are too many, and five are not.
+    let mut crowd = vec![];
+    for name in ["a", "b", "c"] {
+        crowd.push(result(name, "onboarding"));
+    }
+    assert_eq!(aimed(&crowd), NOTHING);
+    crowd.push(result("d", "onboarding"));
+    assert_eq!(aimed(&crowd), ["many_results: onboarding"]);
+    let which = ask("which", &["onboarding"], "Which matter most?", &[1]);
+    assert_eq!(aimed(&[crowd, vec![which]].concat()), NOTHING);
+}
+
+#[test]
+fn there_are_no_more_than_five_objectives() {
+    let mut more = vec![];
+    for name in ["b", "c", "d", "e"] {
+        let (one, two) = (format!("{name}1"), format!("{name}2"));
+        more.extend([goal(name), result(&one, name), result(&two, name)]);
+    }
+    assert_eq!(aimed(&more), NOTHING);
+    more.extend([goal("f"), result("f1", "f"), result("f2", "f")]);
+    assert_eq!(aimed(&more), ["many_objectives: f"]);
+    // A question does not excuse a sixth: it is the speakers' to drop one.
+    let which = ask("which", &[], "Which matter most?", &[1]);
+    let asked = aimed(&[more.clone(), vec![which]].concat());
+    assert_eq!(asked, ["many_objectives: f"]);
+    let dropped = [remove("f1"), remove("f2"), remove("f")];
+    assert_eq!(aimed(&[more, dropped.to_vec()].concat()), NOTHING);
+}
+
+#[test]
+fn a_key_result_has_a_target_and_an_owner() {
+    let bare = |id: &str| node(id, "key_result", id, Some("onboarding"), &[1]);
+    let loose = [with(&[("from", "3")], bare("vague"))];
+    assert_eq!(aimed(&loose), ["no_target: vague", "no_owner: vague"]);
+    let owned = set("vague", &[("to", "9"), ("owner", "Sam")]);
+    assert_eq!(aimed(&[loose.to_vec(), vec![owned]].concat()), NOTHING);
+    // An objective nobody answers for is found too, and a question lets it pass.
+    let orphan = [
+        add("culture", "objective", "A better culture", None, &[1]),
+        result("x", "culture"),
+        result("y", "culture"),
+    ];
+    assert_eq!(aimed(&orphan), ["no_owner: culture"]);
+    let who = ask("who", &["culture"], "Who answers for it?", &[1]);
+    assert_eq!(aimed(&[orphan.to_vec(), vec![who]].concat()), NOTHING);
+}
+
+#[test]
+fn an_initiative_serves_a_key_result() {
+    let work = [add(
+        "wizard",
+        "initiative",
+        "Rebuild the wizard",
+        None,
+        &[1],
+    )];
+    assert_eq!(aimed(&work), ["no_key_result: wizard"]);
+    let why = ask("why", &["wizard"], "Which key result does it move?", &[1]);
+    assert_eq!(aimed(&[work.to_vec(), vec![why]].concat()), NOTHING);
+    let served = moved("wizard", Some("activation"));
+    assert_eq!(aimed(&[work.to_vec(), vec![served]].concat()), NOTHING);
+    // A key result is never at the top, and an objective is never under another.
+    use expert::okrs::OKRS;
+    let made = keeps(&OKRS, &aims());
+    let said = talk(&["What was said."]);
+    let top = tries(
+        &OKRS,
+        &made,
+        &said,
+        &[add("kr", "key_result", "Loose", None, &[1])],
+    );
+    assert_eq!(reasons(&top).len(), 1);
+    let under = add("nested", "objective", "Nested", Some("onboarding"), &[1]);
+    assert_eq!(reasons(&tries(&OKRS, &made, &said, &[under])).len(), 1);
 }
 
 #[test]

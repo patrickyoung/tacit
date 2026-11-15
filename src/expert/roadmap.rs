@@ -4,8 +4,8 @@
 //! loop that runs it is `super::turn`, and the views that draw it are written once for each
 //! family.
 use super::{
-    Attr, Expert, Family, Finding, Kind, LinkKind, Reads, Rule, View, Wants, ahead, asked, finding,
-    ids, lacking,
+    Attr, Demo, Expert, Family, Finding, Kind, LinkKind, Reads, Rule, View, Wants, ahead, asked,
+    finding, ids, lacking,
 };
 use crate::artifact::{Artifact, Node};
 use crate::model::Session;
@@ -168,6 +168,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "These capabilities serve no outcome and no question asks what they are for",
         advice: "Move each under the outcome it was said to serve, or ask what it is for in one question about all of them.",
+        ..Rule::BASE
     },
     Rule {
         strain: "no_horizon",
@@ -176,6 +177,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "These capabilities are planned for no horizon and no question asks how soon",
         advice: "Link each to the horizon that was said, or ask how soon in one question about all of them.",
+        ..Rule::BASE
     },
     Rule {
         strain: "no_capability",
@@ -184,6 +186,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "Nothing on the roadmap serves these outcomes and no question asks what will",
         advice: "Move the capabilities that serve each under it, or ask what will bring it about.",
+        ..Rule::BASE
     },
     Rule {
         strain: "no_measure",
@@ -192,6 +195,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "Nobody said how these outcomes will be measured and no question asks",
         advice: "Give each the measure that was said, or ask how the team will know in one question about all of them.",
+        ..Rule::BASE
     },
 ];
 
@@ -270,5 +274,9 @@ pub static ROADMAP: Expert = Expert {
     rules: RULES,
     checks,
     views: VIEWS,
+    demo: Demo {
+        scene: "roadmap",
+        made: include_str!("demo/roadmap.json"),
+    },
     ..Expert::BASE
 };

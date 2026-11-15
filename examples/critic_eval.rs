@@ -15,8 +15,8 @@ mod eval;
 
 use eval::talks::ROASTERY;
 use openrouter_rs::api::chat::Message;
-use tacit::agent::Usage;
 use tacit::artifact::{Artifact, Node, Question, Remark};
+use tacit::ask::Usage;
 use tacit::expert::{self, Calendar, critic};
 use tacit::model::Session;
 use tacit::organizer::CloudConfig;
@@ -262,7 +262,7 @@ fn main() -> Result<(), String> {
             }
             let request = critic::request(model, effort, messages)?;
             let patience = expert::turn::PATIENCE;
-            let call = tacit::agent::turn::call(&client, &request, patience, &mut usage);
+            let call = tacit::ask::call(&client, &request, patience, &mut usage);
             let answer = runtime.block_on(call);
             if args.trace {
                 println!("\n--- the reviewer ---\n{answer:?}");

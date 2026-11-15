@@ -2,8 +2,10 @@ pub mod agent;
 pub mod art;
 pub mod artifact;
 pub mod artist;
+pub mod ask;
 pub mod camera;
 pub mod expert;
+pub mod hex;
 pub mod ingest;
 pub mod knowledge;
 pub mod model;
@@ -16,7 +18,6 @@ pub mod sessions;
 pub mod storage;
 pub mod timeline;
 pub mod transcript;
-pub mod voice;
 
 pub mod direction;
 

@@ -19,8 +19,10 @@
 //!
 //! The file is filed once the writer is through. Tending comes after and is extra: if it
 //! fails, the notes stay as they were filed.
-use super::{Changes, Kind, Library, Note, clip, flat, id_of, reason};
-use crate::agent::{Usage, prompt, turn, wire};
+use super::{Changes, Kind, Library, Note, id_of, reason};
+use crate::agent::prompt;
+use crate::ask::wire::{clean, shorten};
+use crate::ask::{self, Usage, schema, wire};
 use crate::ingest::{self, Reader};
 use crate::organizer::CloudConfig;
 use crate::timeline;
@@ -163,7 +165,7 @@ impl Call {
     }
     /// The answer's shape. Fields are named so that they sort into the order to think in.
     pub fn schema(self) -> Value {
-        let (text, list, object) = (prompt::text, prompt::list, prompt::object);
+        let (text, list, object) = (schema::text, schema::list, schema::object);
         match self {
             Self::Survey => object(json!({
                 "outline": list(text()), "summary": text(), "terms": list(text()),
@@ -304,13 +306,13 @@ fn prose(text: &str) -> String {
 }
 /// A note's title as it is kept.
 fn title(name: &str) -> String {
-    fit(flat(name).trim_end_matches('.'), 100)
+    fit(clean(name).trim_end_matches('.'), 100)
 }
 /// Keywords as they are kept: lowercase, each once, eight at most.
 fn keywords(terms: &[String]) -> Vec<String> {
     let mut keywords: Vec<String> = vec![];
     for word in terms.iter().flat_map(|term| term.split(',')) {
-        let word = flat(word.trim_matches(['#', '[', ']'])).to_lowercase();
+        let word = clean(word.trim_matches(['#', '[', ']'])).to_lowercase();
         if !word.is_empty() && word.chars().count() <= 40 && !keywords.contains(&word) {
             keywords.push(word);
         }
@@ -349,7 +351,7 @@ fn named(name: &str, shelf: &Library, notes: &[Note]) -> Option<String> {
 }
 /// "[k3fa2c] “Small batches shorten feedback loops”", as the log names a note.
 fn cited(note: &Note) -> String {
-    format!("[{}] “{}”", note.id, flat(&note.title))
+    format!("[{}] “{}”", note.id, clean(&note.title))
 }
 
 /// One answer in a role, after the notes it asked to read first were opened for it. The
@@ -408,13 +410,13 @@ impl Survey {
             let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
             let numbered =
                 rest.len() < line.len() && (rest.starts_with(". ") || rest.starts_with(") "));
-            clip(if numbered { &rest[1..] } else { line }, 300)
+            shorten(if numbered { &rest[1..] } else { line }, 300)
         };
         let outline = wire.outline.iter().map(line).filter(|l| !l.is_empty());
         let survey = Self {
             title: title(&wire.title),
             topic: fit(&wire.topic, 40),
-            summary: clip(&wire.summary, 500),
+            summary: shorten(&wire.summary, 500),
             outline: outline.take(12).collect(),
             keywords: keywords(&wire.terms),
         };
@@ -453,7 +455,7 @@ fn survey(name: &str, parts: &[String], ask: Ask<'_>) -> Result<Survey, String> 
     let words: usize = parts.iter().map(|part| count(part)).sum();
     let brief = format!(
         "FILE\n{} · {words} words\n\nCONTENT\n{}\n",
-        flat(name),
+        clean(name),
         sample(parts)
     );
     let mut again = true;
@@ -482,7 +484,7 @@ fn brief(
     part: (usize, usize),
     content: &str,
 ) -> String {
-    let mut out = format!("FILE\n{}", flat(name));
+    let mut out = format!("FILE\n{}", clean(name));
     if part.1 > 1 {
         let _ = write!(out, " · part {} of {}", part.0, part.1);
     }
@@ -560,8 +562,8 @@ fn draft(raw: &str, shelf: &Library, source: (&str, &str), now: u64) -> Option<D
     let ideas = answer.ideas.len();
     for idea in answer.ideas {
         let label = match idea.idea.trim().is_empty() {
-            true => clip(&idea.name, 80),
-            false => clip(&idea.idea, 80),
+            true => shorten(&idea.name, 80),
+            false => shorten(&idea.idea, 80),
         };
         let mut fault = |what: String| faults.push(format!("- \"{label}\": {what}"));
         let step = idea.step.trim().to_lowercase();
@@ -577,7 +579,11 @@ fn draft(raw: &str, shelf: &Library, source: (&str, &str), now: u64) -> Option<D
             }
             continue;
         }
-        let (name, body, gist) = (title(&idea.name), prose(&idea.text), clip(&idea.point, 300));
+        let (name, body, gist) = (
+            title(&idea.name),
+            prose(&idea.text),
+            shorten(&idea.point, 300),
+        );
         if name.is_empty() || body.is_empty() {
             fault(format!(
                 "it is marked {step}, so it needs a note: name, point and text."
@@ -628,13 +634,16 @@ fn draft(raw: &str, shelf: &Library, source: (&str, &str), now: u64) -> Option<D
             fault("it has no point: the whole idea in one sentence.".into());
         }
         for see in &idea.see {
-            if !flat(&see.to).is_empty() && reason(&see.why).is_empty() {
-                let to = clip(&see.to, 60);
+            if !clean(&see.to).is_empty() && reason(&see.why).is_empty() {
+                let to = shorten(&see.to, 60);
                 fault(format!("the link to {to} gives no reason."));
             }
         }
         let (gist, body) = match (gist.is_empty(), body.is_empty()) {
-            (true, _) => (clip(body.split(". ").next().unwrap_or_default(), 300), body),
+            (true, _) => (
+                shorten(body.split(". ").next().unwrap_or_default(), 300),
+                body,
+            ),
             (_, true) => (gist.clone(), gist),
             _ => (gist, body),
         };
@@ -988,7 +997,7 @@ impl Desk {
             let line = format!("Took out {gone}: your own note {kept} holds the same idea.");
             self.log.push(line);
         } else {
-            let (gist, body) = (clip(&merge.point, 300), prose(&merge.text));
+            let (gist, body) = (shorten(&merge.point, 300), prose(&merge.text));
             if (THIN..=LONG).contains(&count(&body)) {
                 kept.body = body;
                 if !gist.is_empty() {
@@ -1055,7 +1064,7 @@ impl Desk {
         let mut new = old.clone();
         let (name, gist, body) = (
             title(&revise.name),
-            clip(&revise.point, 300),
+            shorten(&revise.point, 300),
             prose(&revise.text),
         );
         let taken = |note: &Note| note.id != id && note.title.eq_ignore_ascii_case(&name);
@@ -1081,7 +1090,7 @@ impl Desk {
     }
     /// Notes are moved to the topic they belong in.
     fn sort(&mut self, sort: Sort) {
-        if flat(&sort.topic).is_empty() {
+        if clean(&sort.topic).is_empty() {
             return;
         }
         let home = topic(&sort.topic, self.notes.values());
@@ -1144,7 +1153,7 @@ impl Desk {
             let id = id_of(&after[1..end]);
             match self.notes.get(&id).filter(|note| note.id != own) {
                 Some(note) => {
-                    let name = flat(&note.title).replace(['|', '[', ']'], " ");
+                    let name = clean(&note.title).replace(['|', '[', ']'], " ");
                     let _ = write!(out, "[[{id}|{name}]]");
                     if !links.contains(&id) {
                         links.push(id);
@@ -1159,7 +1168,7 @@ impl Desk {
     }
     /// The overview of a topic is written, or written again.
     fn view(&mut self, topic: &str, view: View, now: u64) {
-        let (gist, text) = (clip(&view.point, 300), prose(&view.text));
+        let (gist, text) = (shorten(&view.point, 300), prose(&view.text));
         let ideas: Vec<&Note> = self.ideas(topic).collect();
         if gist.is_empty() || text.is_empty() || ideas.len() < GROWN {
             return;
@@ -1275,7 +1284,7 @@ fn tending(library: &Library, topic: &str, fresh: &[String]) -> String {
             if overview.hand {
                 out.push_str("Written by the user, and not yours to change:\n");
             }
-            let _ = writeln!(out, "{}", clip(&overview.body, super::BODY));
+            let _ = writeln!(out, "{}", shorten(&overview.body, super::BODY));
         }
         None => out.push_str("None yet.\n"),
     }
@@ -1474,7 +1483,7 @@ fn shelve(
         let request = |config: &CloudConfig| {
             let (model, effort) = (&config.library_model, &config.library_effort);
             let (name, schema) = (call.name(), call.schema());
-            turn::structured(model, effort, "throughput", name, schema, messages, BUDGET)
+            ask::structured(model, effort, "throughput", name, schema, messages, BUDGET)
         };
         let answer = reader.answer(request, PATIENCE, &mut usage);
         let answer = answer.unwrap_or_else(|| Err("The librarian is unavailable".into()));

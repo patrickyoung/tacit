@@ -9,7 +9,7 @@ use rune::{
 };
 use std::path::PathBuf;
 use tacit::{
-    art::{self, Garden, Style},
+    art::{Garden, Style},
     model::{Role, Session, classify},
     session_event::SessionEvent,
     storage,
@@ -144,12 +144,8 @@ pub struct State {
     reduced_motion: bool,
     /// What a session recorded by voice was still hearing, shown when it is played back.
     live_text: String,
-    art: Garden,
     /// The map grows from a hub at its middle. An older session's scenes may replay in the
     /// radial composition they were recorded in.
-    mural_layout: bool,
-    art_style: Style,
-    art_active: bool,
     pub draft: TextEdit,
     direction_mode: bool,
     direction_draft: TextEdit,
@@ -196,7 +192,7 @@ pub struct State {
     desk: artifact::Desk,
     builder: Option<tacit::expert::worker::Worker>,
     /// What became of the last words read in: a dropped file, or what it was cut into.
-    voice_status: String,
+    reading_status: String,
 }
 impl State {
     pub fn load() -> Self {
@@ -415,10 +411,6 @@ impl State {
             map_viewport: [0.0; 2],
             reduced_motion: false,
             live_text: String::new(),
-            art: Garden::default(),
-            mural_layout: true,
-            art_style: Style::default(),
-            art_active: false,
             draft: TextEdit::new(""),
             direction_mode: false,
             direction_draft: TextEdit::new(""),
@@ -457,7 +449,7 @@ impl State {
             researcher: None,
             desk: Default::default(),
             builder: None,
-            voice_status: String::new(),
+            reading_status: String::new(),
         }
     }
     pub fn themed_demo() -> Self {
@@ -487,7 +479,6 @@ impl State {
             thought.category = Some(category.into());
         }
         s.organizer_status = "✦ Whole map refined · your words preserved".into();
-        s.art = Garden::settled(&s.projection.session);
         s
     }
     pub fn hierarchy_demo() -> Self {
@@ -511,7 +502,6 @@ impl State {
         s.projection.session.thoughts[0].category = Some("focus".into());
         s.projection.session.thoughts[5].category = Some("meetings".into());
         s.projection.session.thoughts[3].category = Some("owners".into());
-        s.art = Garden::settled(&s.projection.session);
         s
     }
     /// A map as the agent leaves it: keyword labels, a repeat combined with the thought it
@@ -586,7 +576,6 @@ impl State {
         let ops: Vec<tacit::agent::Op> = serde_json::from_value(ops).expect("scene edits");
         *session = tacit::agent::replay(session, &ops).expect("scene map");
         s.organizer_status = "✦ Combined a repeated call for one owner per decision".into();
-        s.art = Garden::settled(&s.projection.session);
         s
     }
     /// The same map with the parking lot open on what was parked last.
@@ -638,7 +627,6 @@ impl State {
     }
     pub fn demo() -> Self {
         Self {
-            art: Garden::settled(&Session::demo()),
             projection: tacit::timeline::Projection {
                 session: Session::demo(),
                 ..Default::default()
@@ -807,9 +795,10 @@ impl State {
             .is_some_and(|w| w.send.send(request).is_ok())
         {
             self.pending_recordings.insert(id);
-            self.voice_status = "Recording saved · separating ideas in context…".into();
+            self.reading_status = "Recording saved · separating ideas in context…".into();
         } else {
-            self.voice_status = "Full recording kept · automatic splitting needs OpenRouter".into();
+            self.reading_status =
+                "Full recording kept · automatic splitting needs OpenRouter".into();
         }
     }
     /// The dropped file a thought was read from, by the name it was dropped under.
@@ -1110,7 +1099,7 @@ impl State {
         self.selected = Some(thought_id);
         self.save();
         self.schedule_recording_split(thought_id, &reading.thought);
-        self.voice_status = if self.pending_recordings.contains(&thought_id) {
+        self.reading_status = if self.pending_recordings.contains(&thought_id) {
             format!("{} read · separating ideas in context…", job.name)
         } else {
             format!(
@@ -1135,7 +1124,7 @@ impl State {
         match response.result {
             // Already one thought: nothing to split, and nothing for undo to step over.
             Ok(chunks) if chunks.len() == 1 && chunks[0] == response.text => {
-                self.voice_status = match self.file_of(response.id) {
+                self.reading_status = match self.file_of(response.id) {
                     Some(name) => format!("{name} added as one thought"),
                     None => "Recording saved as one thought".into(),
                 };
@@ -1158,16 +1147,17 @@ impl State {
                 {
                     return;
                 }
-                self.voice_status = format!("{source} → {count} thoughts · organizing in context");
+                self.reading_status =
+                    format!("{source} → {count} thoughts · organizing in context");
                 self.save();
             }
             Err(error) => {
-                self.voice_status = match self.file_of(response.id) {
+                self.reading_status = match self.file_of(response.id) {
                     Some(name) => format!("{error} · {name} kept as one thought"),
                     None => format!("{error} · full recording kept"),
                 }
             }
-            _ => self.voice_status = "Invalid split · full recording kept".into(),
+            _ => self.reading_status = "Invalid split · full recording kept".into(),
         }
     }
     /// Persist first, then publish the reducer's projection to the renderer.
@@ -1223,10 +1213,8 @@ impl State {
         }
         let result = (|| -> std::io::Result<()> {
             let journal = self.journal.as_mut().unwrap();
-            let mut garden = self.art.clone();
-            garden.now = 0.0;
             let scene = tacit::timeline::Scene {
-                mural_layout: self.mural_layout,
+                mural_layout: true,
                 workspace: Some(tacit::presentation::Workspace {
                     camera: tacit::camera::Camera {
                         zoom: self.camera_zoom.get(),
@@ -1237,7 +1225,7 @@ impl State {
                     transcript_scroll: self.transcript_scroll.get(),
                 }),
                 session: self.projection.session.clone(),
-                render_time: Some(self.art.now),
+                render_time: Some(0.0),
                 session_title: self.session_name.clone(),
                 direction_mode: self.direction_mode,
                 direction_draft: self.direction_draft.text.clone(),
@@ -1245,14 +1233,14 @@ impl State {
                 live_text: self.live_text.clone(),
                 draft: self.draft.text.clone(),
                 selected: self.selected,
-                style: self.art_style,
+                style: Style::default(),
                 story: self.story,
-                garden,
+                garden: Garden::default(),
                 artwork: vec![],
                 busy: self.busy,
                 settled_at: self.settled_at,
                 organizer_status: self.organizer_status.clone(),
-                voice_status: self.voice_status.clone(),
+                voice_status: self.reading_status.clone(),
                 art_status: String::new(),
                 map_scroll: self.map_scroll.get(),
                 story_scroll: self.story_scroll.get(),
@@ -1325,21 +1313,13 @@ impl State {
         self.map_viewport = scene.map_viewport;
         self.draft = TextEdit::new(scene.draft);
         self.selected = scene.selected;
-        self.art_style = if self.replay.is_some() {
-            scene.style
-        } else {
-            scene.style.current()
-        };
         self.story = scene.story;
-        self.art = scene.garden;
-        self.art.now = render_now;
-        self.mural_layout = self.replay.is_none() || scene.mural_layout;
         self.reduced_motion = scene.reduced_motion;
         self.busy = scene.busy;
         self.settled_at = scene.settled_at;
         self.pulse = ((render_now * 3.0).sin() as f32 + 1.0) / 2.0;
         self.organizer_status = scene.organizer_status;
-        self.voice_status = scene.voice_status;
+        self.reading_status = scene.voice_status;
     }
     fn replay_start_ms(&self) -> u64 {
         let first = |journal: &tacit::timeline::Journal| journal.first_frame_ms();
@@ -1701,93 +1681,6 @@ fn color(role: Role) -> Color {
         Role::Possibility => GOLD,
     }
 }
-// Small, meaningful line drawings: seeds, a branching path, opposing forces, and a bridge.
-fn illustration(role: Role) -> Shape {
-    let c = color(role);
-    let mut shape = Shape::new();
-    match role {
-        Role::Observation => {
-            let stem = Path::new().move_to([34.0, 55.0]).cubic_to(
-                [32.0, 36.0],
-                [36.0, 26.0],
-                [42.0, 11.0],
-            );
-            let leaf =
-                Path::new()
-                    .move_to([35.0, 37.0])
-                    .cubic_to([8.0, 38.0], [9.0, 16.0], [35.0, 37.0]);
-            let leaf2 =
-                Path::new()
-                    .move_to([36.0, 29.0])
-                    .cubic_to([60.0, 28.0], [64.0, 9.0], [36.0, 29.0]);
-            shape = shape
-                .stroke_path(&stem, 1.7, LineCap::Round, c)
-                .stroke_path(&leaf, 1.4, LineCap::Round, c)
-                .stroke_path(&leaf2, 1.4, LineCap::Round, c)
-                .line([14.0, 56.0], [55.0, 54.0], 1.4, LineCap::Round, c);
-        }
-        Role::Question => {
-            let path = Path::new().move_to([32.0, 57.0]).cubic_to(
-                [31.0, 39.0],
-                [13.0, 32.0],
-                [13.0, 12.0],
-            );
-            let branch =
-                Path::new()
-                    .move_to([29.0, 42.0])
-                    .cubic_to([31.0, 24.0], [56.0, 30.0], [56.0, 9.0]);
-            shape = shape
-                .stroke_path(&path, 1.7, LineCap::Round, c)
-                .stroke_path(&branch, 1.7, LineCap::Round, c)
-                .stroke(vec![[7.0, 18.0], [13.0, 10.0], [20.0, 18.0]], 1.7, c)
-                .stroke(vec![[49.0, 16.0], [56.0, 8.0], [62.0, 16.0]], 1.7, c);
-        }
-        Role::Tension => {
-            shape = shape
-                .stroke(
-                    vec![[6.0, 17.0], [6.0, 48.0], [25.0, 48.0], [25.0, 17.0]],
-                    1.6,
-                    c,
-                )
-                .stroke(
-                    vec![[45.0, 17.0], [45.0, 48.0], [64.0, 48.0], [64.0, 17.0]],
-                    1.6,
-                    c,
-                )
-                .line([17.0, 31.0], [54.0, 31.0], 1.4, LineCap::Round, c)
-                .stroke(vec![[23.0, 26.0], [17.0, 31.0], [23.0, 36.0]], 1.4, c)
-                .stroke(vec![[48.0, 26.0], [54.0, 31.0], [48.0, 36.0]], 1.4, c);
-        }
-        Role::Possibility => {
-            let arch =
-                Path::new()
-                    .move_to([6.0, 44.0])
-                    .cubic_to([20.0, 5.0], [51.0, 5.0], [65.0, 44.0]);
-            shape = shape.stroke_path(&arch, 1.7, LineCap::Round, c).line(
-                [7.0, 44.0],
-                [64.0, 44.0],
-                1.6,
-                LineCap::Round,
-                c,
-            );
-            for x in [19.0, 30.0, 41.0, 52.0] {
-                shape = shape.line([x, 24.0], [x, 44.0], 1.1, LineCap::Round, c);
-            }
-            shape = shape.stroke(
-                vec![
-                    [4.0, 53.0],
-                    [20.0, 51.0],
-                    [36.0, 54.0],
-                    [53.0, 51.0],
-                    [66.0, 53.0],
-                ],
-                1.0,
-                c,
-            );
-        }
-    }
-    shape.view_box(72.0, 64.0)
-}
 fn branch_name(role: Role) -> &'static str {
     match role {
         Role::Observation => "Noticing",
@@ -1904,17 +1797,7 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
         .max()
         .unwrap_or(0);
     let indent = depth as f32 * 88.0;
-    let mural = s.mural_layout;
-    let width = if mural {
-        1300.0 + indent * 2.0
-    } else {
-        1100.0 + indent * 2.0
-    }
-    .max(if depth > 0 {
-        920.0 + indent * 2.0
-    } else {
-        700.0
-    });
+    let width = 1300.0 + indent * 2.0;
     // Themes carry stable IDs; the original narrative lenses remain the offline fallback.
     let mut groups: Vec<(Option<String>, String, Role)> =
         if s.projection.session.categories.is_empty() {
@@ -1998,7 +1881,7 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
         offsets.push(height + 55.0);
         height += (pair.iter().copied().max().unwrap_or(1).max(2) as f32 * 72.0 + 100.0).max(230.0);
     }
-    height = height.max(if mural { 640.0 } else { 460.0 });
+    height = height.max(640.0);
     let center = [width / 2.0, height / 2.0];
     let leaf_w = (width * 0.27).min(255.0);
     // Where the lowest idea ends: framing follows the ideas, not the paper beneath them.
@@ -2008,16 +1891,14 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
         .map(|(group, count)| offsets[group / 2] + (*count).max(1) as f32 * 72.0 - 18.0)
         .fold(0.0, f32::max);
     // The central idea is the hub every theme grows from.
-    let hub = mural.then(|| {
-        [
-            center[0],
-            if counts.is_empty() {
-                center[1]
-            } else {
-                (9.0 + extent) / 2.0
-            },
-        ]
-    });
+    let hub = [
+        center[0],
+        if counts.is_empty() {
+            center[1]
+        } else {
+            (9.0 + extent) / 2.0
+        },
+    ];
     let mut strokes = Vec::new();
     let mut labels = Vec::new();
     for (group, (id, name, role)) in groups.iter().enumerate() {
@@ -2026,7 +1907,6 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
         // Toward the middle of the map, where every branch comes from.
         let inward = if left { 1.0 } else { -1.0 };
         let first_y = offsets[group / 2];
-        let top = first_y < center[1];
         let ink = color(role);
         let n = counts[group].max(1);
         let fork_y = first_y + ((n - 1) as f32 * 72.0) / 2.0 + 27.0;
@@ -2035,21 +1915,13 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
         } else {
             width - leaf_w - 55.0 - indent
         };
-        let start = if let Some(hub) = hub {
-            hub
-        } else {
-            [
-                center[0] + if left { -64.0 } else { 64.0 },
-                center[1] + if top { -24.0 } else { 24.0 },
-            ]
-        };
         // Places and strokes are keyed by the branch they belong to: a node that changes
         // branch pops out of one and into the other instead of crossing the map.
         let theme = id.clone().unwrap_or_else(|| format!("lens-{group}"));
         strokes.push(kit::span(
             &s.bearings,
             format!("branch-{group}-{theme}"),
-            (start, [fork_x, fork_y]),
+            (hub, [fork_x, fork_y]),
             |shape, from, to| curve(shape, from, to, ink, 9.0),
         ));
         let leaf_x = if left {
@@ -2057,21 +1929,14 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
         } else {
             width - leaf_w - 12.0 - indent
         };
-        let mut heading = row()
+        let heading = row()
             .key(format!("theme-heading-{theme}"))
             .gap(8.0)
             .center_y();
-        if !mural {
-            heading = heading.child(canvas(illustration(role)).size(38.0, 34.0));
-        }
         labels.push(kit::place(
             format!("place-{group}-theme-{theme}"),
             [leaf_x, first_y - 46.0],
-            heading.child(kit::chip(
-                name,
-                ink,
-                leaf_w - if mural { 0.0 } else { 46.0 },
-            )),
+            heading.child(kit::chip(name, ink, leaf_w)),
         ));
         // Each card meets its twig at a bud on the edge that faces the middle of the map.
         let port = |x: f32, y: f32| [if left { x + leaf_w + 4.0 } else { x - 4.0 }, y + 27.0];
@@ -2251,93 +2116,12 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
             labels.push(kit::place(place, [leaf_x, y], node));
         }
     }
-    // Rounded, overlapping cloud lobes leave a calm interior for the title.
-    let p = |x: f32, y: f32| [center[0] + x, center[1] + y];
-    let cloud = Path::new()
-        .move_to(p(-82.0, -43.0))
-        .cubic_to(p(-88.0, -73.0), p(-54.0, -88.0), p(-32.0, -70.0))
-        .cubic_to(p(-18.0, -103.0), p(33.0, -100.0), p(45.0, -69.0))
-        .cubic_to(p(77.0, -83.0), p(105.0, -61.0), p(96.0, -33.0))
-        .cubic_to(p(127.0, -17.0), p(122.0, 25.0), p(96.0, 36.0))
-        .cubic_to(p(103.0, 69.0), p(66.0, 88.0), p(43.0, 73.0))
-        .cubic_to(p(25.0, 96.0), p(-18.0, 96.0), p(-37.0, 75.0))
-        .cubic_to(p(-66.0, 91.0), p(-99.0, 70.0), p(-94.0, 42.0))
-        .cubic_to(p(-126.0, 30.0), p(-126.0, -13.0), p(-101.0, -27.0))
-        .cubic_to(p(-100.0, -38.0), p(-92.0, -43.0), p(-82.0, -43.0))
-        .close();
-    let cloud_paper = || {
-        canvas(
-            Shape::new()
-                .fill_path(&cloud, WHITE)
-                .stroke_path(&cloud, 2.5, LineCap::Round, GOLD),
-        )
-        .absolute(0.0, 0.0)
-        .size(width, height)
-    };
     let mut sheet = el().key("tree-sheet").w(width).h(height);
-    let mut art_layer = el()
-        .key("background-art")
-        .absolute(0.0, 0.0)
-        .size(width, height);
-    if s.art_style != Style::Off && !mural {
-        let size = (width / 2.0 - leaf_w - 94.0 - indent).clamp(56.0, 124.0);
-        for layer in &s.art.layers {
-            if cx.is_reduced_motion() && layer.retiring() {
-                continue;
-            }
-            let slot = layer.concept.slot;
-            let left = slot % 2 == 0;
-            let x = if left {
-                leaf_w + 25.0 + indent
-            } else {
-                width - leaf_w - 25.0 - size - indent
-            };
-            let y = offsets.get(slot / 2).copied().unwrap_or(height - 180.0)
-                - if slot < 2 { 20.0 } else { 70.0 };
-            let pigment = if s.art_style == Style::Ink {
-                INK
-            } else {
-                color(Role::ALL[slot % 4])
-            };
-            let accent = color(Role::ALL[(slot + 1) % 4]);
-            let progress = if cx.is_reduced_motion() {
-                1.0
-            } else {
-                layer.reveal(s.art.now)
-            };
-            let opacity = if cx.is_reduced_motion() {
-                1.0
-            } else {
-                layer.opacity(s.art.now)
-            };
-            art_layer = art_layer.child(
-                canvas(art::draw(
-                    layer.concept.motif,
-                    s.art_style,
-                    pigment,
-                    accent,
-                    size,
-                    progress,
-                ))
-                .key(format!("theme-art-{}", layer.serial))
-                .absolute(x, y)
-                .size(size, size)
-                .opacity(opacity),
-            );
-        }
-    }
     let mut branches = el().key("tree-branches").size(width, height);
     for stroke in strokes {
         branches = branches.child(stroke);
     }
-    if !mural {
-        branches = branches.child(cloud_paper().key("tree-cloud"));
-    }
-    sheet = if mural {
-        sheet.child(branches).child(art_layer)
-    } else {
-        sheet.child(art_layer).child(branches)
-    };
+    sheet = sheet.child(branches);
     for node in labels {
         sheet = sheet.child(node);
     }
@@ -2355,7 +2139,7 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
             GOLD,
         ))
         .opacity(if seeking { 0.55 + 0.45 * s.pulse } else { 1.0 });
-    sheet = sheet.child(if let Some(hub) = hub {
+    sheet = sheet.child({
         // The card hugs its title; the box around it only centres the card on the hub.
         let mut card = col()
             .px(26.0)
@@ -2380,42 +2164,9 @@ fn tree(s: &State, cx: &Cx<State>) -> El {
             .motion(kit::SNAP)
             .motion_intent(rune::MotionIntent::OVERSHOOT)
             .child(card.max_w(380.0))
-    } else {
-        col()
-            .key("central-idea")
-            .absolute(center[0] - 78.0, center[1] - 62.0)
-            .w(156.0)
-            .h(124.0)
-            .center()
-            .gap(5.0)
-            .child(canvas(illustration(Role::Observation)).size(32.0, 26.0))
-            .child(
-                label(short_label(&s.projection.session.title), 16.0, INK)
-                    .font(TextStyle::new(16.0, 600.0)),
-            )
-            .child(
-                label(
-                    if s.busy {
-                        "✦  FINDING CONNECTIONS"
-                    } else {
-                        "THE CENTRAL IDEA"
-                    },
-                    9.0,
-                    GOLD,
-                )
-                .opacity(if s.busy && !cx.is_reduced_motion() {
-                    0.55 + 0.45 * s.pulse
-                } else {
-                    1.0
-                }),
-            )
     });
     // Frame the ideas and what they grow from, not the unused paper below them.
-    let focus = if let Some(hub) = hub {
-        extent.max(hub[1] + 60.0) + 9.0
-    } else {
-        height
-    };
+    let focus = extent.max(hub[1] + 60.0) + 9.0;
     workspace::canvas(s, sheet, [width, focus.min(height)])
 }
 fn session_controls(s: &State) -> El {
@@ -2824,19 +2575,7 @@ pub fn poll(s: &mut State, frame_now: f64, tx: &mut Tx) -> bool {
     changed
 }
 fn poll_live(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let art_deadline = if s.mural_layout {
-        None
-    } else {
-        s.art.update(&s.projection.session, now)
-    };
-    let mut changed = s.art_active || art_deadline.is_some();
-    s.art_active = art_deadline.is_some();
-    if s.art_style != Style::Off
-        && !s.story
-        && let Some(delay) = art_deadline
-    {
-        tx.wake_after(std::time::Duration::from_secs_f64(delay));
-    }
+    let mut changed = false;
     if s.previewed_draft != s.draft.text {
         s.previewed_draft.clone_from(&s.draft.text);
         s.pace.speaking(now);
@@ -3484,7 +3223,6 @@ mod tests {
         );
         rt.state.draft = TextEdit::new("A saved idea");
         rt.state.capture();
-        rt.state.art_style = Style::Marker;
         rt.state.record_presentation("style");
         let expected = rt.state.projection.session.clone();
         rt.state.toggle_replay();
@@ -3492,7 +3230,6 @@ mod tests {
         rt.state.seek_replay(i64::MAX);
         rt.frame(0.0);
         assert_eq!(rt.state.projection.session, expected);
-        assert_eq!(rt.state.art_style, Style::Marker);
         rt.state.undo();
         rt.state.draft = TextEdit::new("must not be saved");
         rt.state.capture();
@@ -3502,7 +3239,6 @@ mod tests {
         rt.state.toggle_replay();
         assert!(!rt.state.read_only);
         assert_eq!(rt.state.projection.session, expected);
-        assert_eq!(rt.state.art_style, Style::Ink);
     }
     #[test]
     fn a_long_thought_grows_the_composer_and_keeps_send_within_reach() {
@@ -4685,7 +4421,7 @@ mod tests {
         assert!(
             elements
                 .iter()
-                .any(|e| e.key.as_deref() == Some("voice-feedback")
+                .any(|e| e.key.as_deref() == Some("reading-feedback")
                     && e.text.as_deref().is_some_and(|t| t.contains("OpenRouter")))
         );
         rt.key(KeyEvent {
@@ -4756,7 +4492,6 @@ mod tests {
             ));
         }
         let session = state.projection.session.clone();
-        state.art = Garden::settled(&session);
         let mut rt = Runtime::new(
             state,
             view,
@@ -4888,7 +4623,7 @@ mod tests {
         assert_eq!(s.file_of(thought.id), Some("Quarterly plan.PDF"));
         assert_eq!(s.projection.attachments[0].asset, "aa.pdf");
         assert_eq!(
-            s.voice_status,
+            s.reading_status,
             "Quarterly plan.PDF read as one thought · automatic splitting needs OpenRouter"
         );
         // The recording that could not be read says so, and offers nothing to read again:
@@ -5409,7 +5144,7 @@ mod tests {
         assert_eq!((split.id, split.text.as_str()), (1, words));
         assert!(s.pending_recordings.contains(&1));
         assert_eq!(
-            s.voice_status,
+            s.reading_status,
             "notes.md read · separating ideas in context…"
         );
         split_results
@@ -5425,7 +5160,7 @@ mod tests {
         poll_live(&mut s, 4.0, &mut Tx::default());
         assert_eq!(s.projection.session.thoughts.len(), 2);
         assert_eq!(
-            s.voice_status,
+            s.reading_status,
             "notes.md → 2 thoughts · organizing in context"
         );
         assert!(s.can_switch_session());
@@ -6658,7 +6393,7 @@ mod tests {
     fn feedback(rt: &Runtime<State>) -> String {
         let elements = rt.elements();
         let mut shown = elements.iter().filter(|e| !e.exiting);
-        let found = shown.find(|e| e.key.as_deref() == Some("voice-feedback"));
+        let found = shown.find(|e| e.key.as_deref() == Some("reading-feedback"));
         found.and_then(|e| e.text.clone()).unwrap_or_default()
     }
     /// Types what to change in what is read and sends it. Gives back what its expert was asked.
@@ -7300,7 +7035,7 @@ mod tests {
     }
     #[test]
     fn the_process_in_the_demo_is_built_whole_from_what_its_conversation_says() {
-        let s = State::process_demo();
+        let s = State::shown(&tacit::expert::process::DESIGNER);
         let expert = &tacit::expert::process::DESIGNER;
         let built = s.artifact(expert).unwrap();
         assert_eq!(
@@ -7322,7 +7057,7 @@ mod tests {
     #[test]
     fn a_process_is_drawn_as_boxes_under_what_leads_to_them() {
         let mut rt = runtime((1280.0, 860.0));
-        rt.state = State::process_demo();
+        rt.state = State::shown(&tacit::expert::process::DESIGNER);
         rt.invalidate();
         rt.frame(0.1);
         rt.frame(0.2);
@@ -7392,7 +7127,7 @@ mod tests {
     #[test]
     fn a_box_that_is_pressed_shows_the_words_it_rests_on_under_the_diagram() {
         let mut rt = runtime((1280.0, 860.0));
-        rt.state = State::process_demo();
+        rt.state = State::shown(&tacit::expert::process::DESIGNER);
         rt.invalidate();
         rt.frame(0.1);
         rt.frame(0.2);
@@ -7427,7 +7162,7 @@ mod tests {
     #[test]
     fn what_is_picked_stays_picked_in_a_flow_only_where_it_is_a_box() {
         let mut rt = runtime((1280.0, 860.0));
-        rt.state = State::process_demo();
+        rt.state = State::shown(&tacit::expert::process::DESIGNER);
         rt.invalidate();
         rt.frame(0.1);
         rt.frame(0.2);
@@ -7501,7 +7236,7 @@ mod tests {
     #[test]
     fn a_flow_is_saved_as_a_table_of_what_leads_to_what() {
         let mut rt = runtime((1280.0, 860.0));
-        rt.state = State::process_demo();
+        rt.state = State::shown(&tacit::expert::process::DESIGNER);
         rt.invalidate();
         rt.frame(0.1);
         rt.frame(0.2);
@@ -8037,7 +7772,10 @@ mod tests {
     }
     #[test]
     fn a_program_board_lays_each_feature_where_its_team_and_its_iteration_meet() {
-        let rt = staged(State::increment_demo(), (1280.0, 900.0));
+        let rt = staged(
+            State::shown(&tacit::expert::increment::INCREMENT),
+            (1280.0, 900.0),
+        );
         assert!(rt.find("matrix").is_some() && chosen(&rt) == ["output-0"]);
         // A column to an iteration, in order across the page.
         let columns = ["it-1", "it-2", "it-3", "it-4"].map(|id| rect(&rt, &format!("column-{id}")));
@@ -8097,7 +7835,10 @@ mod tests {
     }
     #[test]
     fn an_artifact_is_agreed_as_it_stands_and_opened_again_and_no_model_is_asked() {
-        let mut rt = staged(State::increment_demo(), (1280.0, 900.0));
+        let mut rt = staged(
+            State::shown(&tacit::expert::increment::INCREMENT),
+            (1280.0, 900.0),
+        );
         let (requests, _responses) = builder(&mut rt.state);
         rt.state.fold_review(true);
         rt.invalidate();
@@ -8167,6 +7908,38 @@ mod tests {
         );
         assert!(!shows(&rt, "changed since") && rt.find("changed-since").is_none());
         assert!(rt.find("agree").is_none() && rt.find("reopen").is_some());
+    }
+    #[test]
+    fn every_demo_lands_whole_on_the_talk_it_was_made_from() {
+        for expert in tacit::expert::ALL {
+            let made = expert.demo.read().unwrap();
+            let state = State::shown(expert);
+            assert_eq!(
+                state.reading_artifact().map(|open| open.id),
+                Some(expert.id)
+            );
+            // Every edit landed: one that cites a line the talk does not hold is refused.
+            let blank = tacit::artifact::Artifact {
+                expert: expert.id.into(),
+                ..Default::default()
+            };
+            let whole = tacit::artifact::replay(&blank, &made.ops).unwrap();
+            let built = state.artifact(expert).unwrap();
+            let parts = |made: &tacit::artifact::Artifact| {
+                let (nodes, links) = (made.nodes.clone(), made.links.clone());
+                (made.title.clone(), nodes, links, made.questions.clone())
+            };
+            assert_eq!(parts(built), parts(&whole), "{}", expert.id);
+            // The scenes are named apart, and each is found under its name.
+            let named = |(name, _): &&Scene| *name == expert.demo.scene;
+            assert_eq!(
+                MADE.iter().filter(named).count(),
+                1,
+                "{}",
+                expert.demo.scene
+            );
+        }
+        assert_eq!(MADE.len(), tacit::expert::ALL.len());
     }
     #[test]
     fn every_view_of_every_artifact_keeps_inside_its_page_at_any_width() {

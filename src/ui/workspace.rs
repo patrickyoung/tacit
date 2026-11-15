@@ -386,7 +386,7 @@ fn waiting(s: &State) -> Option<El> {
     } else {
         return None;
     };
-    Some(kit::notice(message, "voice-progress"))
+    Some(kit::notice(message, "reading-progress"))
 }
 
 /// The line under the composer: what guidance came to, or what became of the words read in.
@@ -400,10 +400,10 @@ fn feedback(s: &State) -> String {
             None => s.direction_status.clone(),
         };
     }
-    if s.voice_status.is_empty() {
+    if s.reading_status.is_empty() {
         return "Type a thought, or drop a file: a document, a transcript or a recording.".into();
     }
-    s.voice_status.clone()
+    s.reading_status.clone()
 }
 fn drawer(s: &State) -> El {
     let can_switch = !s.directing()
@@ -1149,7 +1149,7 @@ fn dock(s: &State) -> El {
     if !s.read_only {
         dock = dock.child(
             label(feedback(s), 11.5, MUTED)
-                .key("voice-feedback")
+                .key("reading-feedback")
                 .px(6.0)
                 .wrap_anywhere(),
         );

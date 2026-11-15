@@ -1,0 +1,42 @@
+{
+  "title": "The order system",
+  "talk": [
+    ["The web app talks to an API gateway, nothing else is public.", "Gateway in front"],
+    ["Behind the gateway there is an orders service and a catalog service.", "Orders and catalog"],
+    ["Orders writes to Postgres and puts an event on the queue for every order.", "Orders: Postgres, queue"],
+    ["A fulfilment worker reads the queue and calls the courier's API.", "Fulfilment worker"],
+    ["Catalog reads from Postgres and caches in Redis.", "Catalog caches in Redis"],
+    ["Payments go to Stripe, straight from the orders service.", "Stripe from orders"],
+    ["Everything has to stay in the EU region.", "EU only"],
+    ["Checkout has to answer in under 300 milliseconds.", "Checkout under 300 ms"]
+  ],
+  "ops": [
+    {"op": "title", "title": "The order system"},
+    {"op": "add", "id": "web-app", "kind": "component", "label": "Web app", "cites": [14]},
+    {"op": "add", "id": "gateway", "kind": "component", "label": "API gateway", "body": "The only public part.", "cites": [14]},
+    {"op": "add", "id": "orders", "kind": "component", "label": "Orders service", "cites": [15, 16]},
+    {"op": "add", "id": "catalog", "kind": "component", "label": "Catalog service", "cites": [15, 18]},
+    {"op": "add", "id": "worker", "kind": "component", "label": "Fulfilment worker", "cites": [17]},
+    {"op": "add", "id": "postgres", "kind": "store", "label": "Postgres", "attrs": {"tech": "PostgreSQL"}, "cites": [16, 18]},
+    {"op": "add", "id": "queue", "kind": "store", "label": "Order queue", "cites": [16, 17]},
+    {"op": "add", "id": "redis", "kind": "store", "label": "Redis cache", "attrs": {"tech": "Redis"}, "cites": [18]},
+    {"op": "add", "id": "stripe", "kind": "external", "label": "Stripe", "cites": [19]},
+    {"op": "add", "id": "courier", "kind": "external", "label": "Courier API", "cites": [17]},
+    {"op": "add", "id": "eu-only", "kind": "constraint", "label": "Everything stays in the EU region", "cites": [20]},
+    {"op": "add", "id": "fast-checkout", "kind": "constraint", "label": "Checkout answers in under 300 ms", "parent": "orders", "cites": [21]},
+    {"op": "link", "from": "web-app", "to": "gateway", "kind": "uses"},
+    {"op": "link", "from": "gateway", "to": "orders", "kind": "uses"},
+    {"op": "link", "from": "gateway", "to": "catalog", "kind": "uses"},
+    {"op": "link", "from": "orders", "to": "postgres", "kind": "uses", "label": "writes"},
+    {"op": "link", "from": "orders", "to": "queue", "kind": "uses", "label": "order events"},
+    {"op": "link", "from": "orders", "to": "stripe", "kind": "uses", "label": "payments"},
+    {"op": "link", "from": "worker", "to": "queue", "kind": "uses", "label": "reads"},
+    {"op": "link", "from": "worker", "to": "courier", "kind": "uses"},
+    {"op": "link", "from": "catalog", "to": "postgres", "kind": "uses", "label": "reads"},
+    {"op": "link", "from": "catalog", "to": "redis", "kind": "uses", "label": "caches"},
+    {"op": "ask", "id": "worker-owner", "about": ["worker"], "text": "Who owns the fulfilment worker?", "cites": [17]},
+    {"op": "ask", "id": "queue-tech", "about": ["queue"], "text": "Which queue is it? Nobody named one.", "cites": [16]}
+  ],
+  "note": "Drew the parts of the order system and what passes between them.",
+  "spent": "1 model call and 3380 tokens, $0.0074"
+}

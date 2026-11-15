@@ -13,8 +13,9 @@
 //!   opened too, and the disagreement is reported whether or not the answer mentions it.
 //!
 //! The moves it made are kept as the trail, so the reader of an answer can go the same way.
-use super::{Library, Note, OPENED, OVERVIEW, Tie, clip, count, flat, id_of};
-use crate::agent::{Usage, prompt, turn, wire};
+use super::{Library, Note, OPENED, OVERVIEW, Tie, count, id_of};
+use crate::ask::wire::{clean, shorten};
+use crate::ask::{self, Usage, schema, wire};
 use crate::ingest::Reader;
 use crate::organizer::CloudConfig;
 use openrouter_rs::{api::chat::Message, types::Role};
@@ -74,7 +75,7 @@ pub const RESEARCHER: &str = concat!(
 /// to look up, what the answer rests on, where notes disagree, what is missing, and only
 /// then the answer.
 pub fn schema() -> Value {
-    let (text, list, object) = (prompt::text, prompt::list, prompt::object);
+    let (text, list, object) = (schema::text, schema::list, schema::object);
     let basis = object(json!({"note": text(), "says": text()}));
     let clash = object(json!({"notes": list(text()), "over": text()}));
     let next = object(json!({"read": text(), "why": text()}));
@@ -228,7 +229,7 @@ fn over(tie: &Tie<'_>) -> String {
     let said = tie.why.split_once(':').map_or("", |(_, said)| said.trim());
     match said.is_empty() {
         true => "The notes record that these two contradict each other.".into(),
-        false => clip(said, LINE),
+        false => shorten(said, LINE),
     }
 }
 fn listed(notes: &[&Note]) -> String {
@@ -253,7 +254,7 @@ fn finding(
         if let Some(note) = note.filter(new) {
             points.push(Point {
                 note: note.id.clone(),
-                says: clip(&basis.says, LINE),
+                says: shorten(&basis.says, LINE),
             });
         }
     }
@@ -300,7 +301,7 @@ fn finding(
                 notes.push(note.id.clone());
             }
         }
-        let over = clip(&rift.over, LINE);
+        let over = shorten(&rift.over, LINE);
         if !notes.is_empty() && !over.is_empty() {
             clashes.push(Clash { notes, over });
         }
@@ -323,7 +324,7 @@ fn finding(
             }
         }
     }
-    let gaps = answer.gaps.iter().map(|gap| clip(gap, LINE));
+    let gaps = answer.gaps.iter().map(|gap| shorten(gap, LINE));
     let gaps: Vec<String> = gaps.filter(|gap| !gap.is_empty()).take(5).collect();
     let mut next: Vec<Onward> = vec![];
     for further in &answer.next {
@@ -337,7 +338,7 @@ fn finding(
             continue;
         };
         if next.len() < 3 && !next.iter().any(|onward| onward.to == to) {
-            let why = clip(&further.why, LINE);
+            let why = shorten(&further.why, LINE);
             next.push(Onward { to, why });
         }
     }
@@ -362,7 +363,7 @@ pub fn answer(
     ask: Ask<'_>,
     tell: &dyn Fn(String),
 ) -> Result<Finding, String> {
-    let question = clip(question, QUESTION);
+    let question = shorten(question, QUESTION);
     if question.is_empty() {
         return Err("Ask the notes a question first".into());
     }
@@ -385,11 +386,11 @@ pub fn answer(
     for overview in entered {
         brief.push_str(&library.outline(&overview.topic).unwrap_or_default());
         // An overview shown whole has been read.
-        if flat(&overview.body).chars().count() <= OVERVIEW {
+        if clean(&overview.body).chars().count() <= OVERVIEW {
             seen.insert(overview.id.clone());
         }
         trail.push(Step {
-            text: format!("Came in through the overview of {}", flat(&overview.topic)),
+            text: format!("Came in through the overview of {}", clean(&overview.topic)),
             note: Some(overview.id.clone()),
         });
     }
@@ -419,7 +420,7 @@ pub fn answer(
     let read = |ids: &[String], trail: &mut Vec<Step>| {
         for note in ids.iter().filter_map(|id| library.get(id)) {
             trail.push(Step {
-                text: format!("Read “{}”", flat(&note.title)),
+                text: format!("Read “{}”", clean(&note.title)),
                 note: Some(note.id.clone()),
             });
         }
@@ -433,7 +434,7 @@ pub fn answer(
             return Err("The researcher returned an unreadable answer".into());
         };
         let wanted = |names: &[String], most: usize| -> Vec<String> {
-            let names = names.iter().map(|name| flat(name));
+            let names = names.iter().map(|name| clean(name));
             names.filter(|name| !name.is_empty()).take(most).collect()
         };
         let (find, open) = (wanted(&answer.find, PHRASES), wanted(&answer.open, OPENED));
@@ -458,7 +459,7 @@ pub fn answer(
                         .filter(|_| named(library, name).is_none());
                     if let Some(topic) = topic {
                         trail.push(Step {
-                            text: format!("Went through the topic {}", flat(topic)),
+                            text: format!("Went through the topic {}", clean(topic)),
                             note: library.overview(topic).map(|overview| overview.id.clone()),
                         });
                     }
@@ -582,7 +583,7 @@ fn research(reader: &Reader, request: &Request, tell: &dyn Fn(String)) -> Result
     let mut ask = |messages: Vec<Message>| {
         let request = |config: &CloudConfig| {
             let (model, effort) = (&config.library_model, &config.library_effort);
-            turn::structured(
+            ask::structured(
                 model,
                 effort,
                 "throughput",

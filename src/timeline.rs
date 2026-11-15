@@ -644,7 +644,6 @@ pub struct Journal {
     clock_anchor: std::time::Instant,
     clock_base_ms: u64,
     checkpoints: Vec<(usize, Projection)>,
-    capturing_pixels: bool,
 }
 impl Journal {
     pub fn open(path: &Path, legacy: Session) -> io::Result<Self> {
@@ -721,7 +720,6 @@ impl Journal {
             clock_anchor: std::time::Instant::now(),
             clock_base_ms,
             checkpoints,
-            capturing_pixels: false,
             root,
             entries,
             projection,
@@ -797,7 +795,7 @@ impl Journal {
             }
             let path = self.root.join("recordings").join(format!("{id}.wav"));
             if path.exists()
-                && let Ok((samples, sample_rate)) = crate::voice::wav_info(&path)
+                && let Ok((samples, sample_rate)) = crate::hex::wav_info(&path)
             {
                 let asset = self.import(&path, "wav")?;
                 self.append(
@@ -865,20 +863,6 @@ impl Journal {
                 .max()
                 .unwrap_or(0),
         )
-    }
-    pub fn begin_pixels(&mut self) -> io::Result<()> {
-        if !self.capturing_pixels {
-            self.append(self.now_ms(), Event::CaptureBoundary { recording: true })?;
-            self.capturing_pixels = true;
-        }
-        Ok(())
-    }
-    pub fn end_pixels(&mut self) -> io::Result<()> {
-        if self.capturing_pixels {
-            self.append(self.now_ms(), Event::CaptureBoundary { recording: false })?;
-            self.capturing_pixels = false;
-        }
-        Ok(())
     }
     pub fn append(&mut self, at_ms: u64, event: Event) -> io::Result<()> {
         let mut next = self.projection.clone();
@@ -957,11 +941,6 @@ impl Journal {
             )?;
         }
         Ok(())
-    }
-}
-impl Drop for Journal {
-    fn drop(&mut self) {
-        let _ = self.end_pixels();
     }
 }
 pub fn timestamp(ms: u64) -> String {

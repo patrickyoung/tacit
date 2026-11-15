@@ -1,38 +1,18 @@
 //! One turn of the agent: brief the model, take its edits, check them against the map, and
 //! let it correct what the map refused.
 use super::{AT_LIMIT, Op, Rejection, Tier, apply, at_limit, brief, health, prompt, wire};
+use crate::ask::{Usage, call, structured};
 use crate::knowledge::Library;
 use crate::model::{Category, Session, Thought};
 use crate::organizer::CloudConfig;
 use openrouter_rs::{
     api::chat::{ChatCompletionRequest, Message},
-    types::{ResponseFormat, Role},
+    types::Role,
 };
-use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Usage {
-    pub calls: u32,
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
-    pub cost: f64,
-    pub elapsed: Duration,
-}
-impl Usage {
-    /// "3 model calls and 5210 tokens, $0.0041".
-    pub fn spent(&self) -> String {
-        let tokens = self.prompt_tokens + self.completion_tokens;
-        let calls = if self.calls == 1 { "call" } else { "calls" };
-        let mut spent = format!("{} model {calls} and {tokens} tokens", self.calls);
-        if self.cost > 0.0 {
-            let _ = write!(spent, ", ${:.4}", self.cost);
-        }
-        spent
-    }
-}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turn {
     pub tier: Tier,
@@ -81,6 +61,8 @@ impl Tier {
     }
 }
 
+/// The request that asks a model for one turn of `tier`, in the tier's format. The provider is
+/// chosen for what the tier needs; the request itself is the kit's (`crate::ask::structured`).
 pub fn request(
     tier: Tier,
     model: &str,
@@ -109,72 +91,6 @@ pub fn request_with(
     };
     let schema = prompt::schema(tier, informed);
     structured(model, effort, sort, name, schema, messages, budget)
-}
-
-/// A request for one schema-shaped answer. `sort` is what the provider is chosen for.
-pub fn structured(
-    model: &str,
-    effort: &str,
-    sort: &str,
-    name: &str,
-    schema: serde_json::Value,
-    messages: Vec<Message>,
-    budget: u32,
-) -> Result<ChatCompletionRequest, String> {
-    let provider = serde_json::from_value(json!({"sort":sort,"require_parameters":true}))
-        .map_err(|_| "Invalid provider configuration")?;
-    let mut builder = ChatCompletionRequest::builder();
-    builder
-        .model(model)
-        .messages(messages)
-        .max_tokens(budget)
-        .provider(provider)
-        .response_format(ResponseFormat::json_schema(name, true, schema));
-    // "off" turns reasoning off; an empty effort leaves the model's own default alone.
-    if !effort.is_empty() {
-        let reasoning = if effort == "off" {
-            json!({"enabled":false})
-        } else {
-            json!({"effort":effort})
-        };
-        builder.reasoning(
-            serde_json::from_value(reasoning).map_err(|_| "Invalid reasoning configuration")?,
-        );
-    }
-    builder
-        .build()
-        .map_err(|_| "Could not build OpenRouter request".into())
-}
-
-pub async fn call(
-    client: &openrouter_rs::OpenRouterClient,
-    request: &ChatCompletionRequest,
-    patience: Duration,
-    usage: &mut Usage,
-) -> Result<String, String> {
-    let response = tokio::time::timeout(patience, client.chat().create(request))
-        .await
-        .map_err(|_| "The map agent timed out; your map is safe")?
-        // Provider error bodies can echo private prompts; do not put them in UI/logs.
-        .map_err(|_| "The map agent is unavailable; check key, credits and model availability")?;
-    usage.calls += 1;
-    if let Some(spent) = &response.usage {
-        usage.prompt_tokens += u64::from(spent.prompt_tokens);
-        usage.completion_tokens += u64::from(spent.completion_tokens);
-        usage.cost += spent.cost.unwrap_or(0.0);
-    }
-    let choice = response
-        .choices
-        .first()
-        .ok_or("The map agent returned no result")?;
-    if choice.finish_reason().is_some_and(|r| r.as_str() != "stop") {
-        return Err("The map agent returned an incomplete result".into());
-    }
-    let raw = choice.content().ok_or("The map agent returned no text")?;
-    if raw.len() > 256 * 1024 {
-        return Err("The map agent's result is too large".into());
-    }
-    Ok(raw.to_owned())
 }
 
 /// What still needs doing after a call's edits were applied, and whether it must be done
@@ -440,7 +356,7 @@ async fn work(
         // An answer that asks to read is no answer yet: nothing in it is applied, and the
         // turn is asked again with the notes in hand.
         let wanted = match library {
-            Some(_) if consults < CONSULTS => wire::open(&raw),
+            Some(_) if consults < CONSULTS => crate::ask::wire::open(&raw),
             _ => vec![],
         };
         if let (Some(library), false) = (library, wanted.is_empty()) {

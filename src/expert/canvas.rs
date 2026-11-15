@@ -1,7 +1,7 @@
 //! The venture analyst: talk about a product or a business becomes a lean canvas: the
 //! problem, who has it, what is offered, how it reaches them and how the money works. A
 //! definition only: the loop that runs it is `super::turn`.
-use super::{Cell, Expert, Family, Kind, Rule, View, Wants};
+use super::{Cell, Demo, Expert, Family, Kind, Rule, View, Wants};
 
 const fn kind(name: &'static str, says: &'static str) -> Kind {
     Kind {
@@ -106,6 +106,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "No customer segment is recorded and no question asks",
         advice: ADD,
+        ..Rule::BASE
     },
     Rule {
         strain: "no_problem",
@@ -114,6 +115,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "No problem is recorded and no question asks",
         advice: ADD,
+        ..Rule::BASE
     },
     Rule {
         strain: "no_proposition",
@@ -122,6 +124,7 @@ const RULES: &[Rule] = &[
         asked: true,
         says: "No proposition is recorded and no question asks",
         advice: ADD,
+        ..Rule::BASE
     },
 ];
 
@@ -137,5 +140,9 @@ pub static CANVAS: Expert = Expert {
     grounding: GROUNDING,
     rules: RULES,
     views: VIEWS,
+    demo: Demo {
+        scene: "canvas",
+        made: include_str!("demo/canvas.json"),
+    },
     ..Expert::BASE
 };

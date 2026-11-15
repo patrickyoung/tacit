@@ -2,7 +2,8 @@
 //! the parts, where data is kept, what is outside it, what talks to what, and the rules the
 //! design must hold to. A definition only: the loop that runs it is `super::turn`.
 use super::{
-    Attr, Expert, Family, Finding, Kind, LinkKind, Reads, Rule, View, Wants, asked, finding, ids,
+    Attr, Demo, Expert, Family, Finding, Kind, LinkKind, Reads, Rule, View, Wants, asked, finding,
+    ids,
 };
 use crate::artifact::{Artifact, Node};
 use crate::model::Session;
@@ -119,6 +120,7 @@ const RULES: &[Rule] = &[Rule {
     asked: false,
     says: "These systems group fewer than two parts",
     advice: "Move what a system holds up and remove the system, unless more of it was said.",
+    ..Rule::BASE
 }];
 /// And a part nothing talks to, where there is more than one part and nobody was asked.
 fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
@@ -158,5 +160,9 @@ pub static ARCHITECT: Expert = Expert {
     rules: RULES,
     checks,
     views: VIEWS,
+    demo: Demo {
+        scene: "architecture",
+        made: include_str!("demo/architecture.json"),
+    },
     ..Expert::BASE
 };

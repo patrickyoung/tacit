@@ -1,10 +1,8 @@
 # One engine: the design to hand over
 
-Status: written 2026-11-15. Built since: V1 (live voice is gone), V2 (the old organiser
-and its view, the session video and the mural are gone) and the WebVTT half of P1.
-Nothing else here is built. It follows `design/artifacts.md` (what
-is built) and `design/next-experts.md` (which experts come next and why), and replaces the
-second one's sketch of the engine pieces with types and work packages.
+Status: written 2026-11-15. Built since: V1 and V2 (live voice, the old organiser and
+its view, the session video and the mural are gone), the WebVTT half of P1, K1, R1, R2,
+part of R3, D1 and X1 (OKRs). Nothing else here is built.
 
 It is written so that the building can be given to a smaller model, or to a developer who
 has not read the rest. Each package says what changes, where, what must not, and the test
@@ -24,7 +22,7 @@ each, used by every part.
 | Definition | One kind of output as data: vocabulary, rules, views, method in words | `expert::Expert` |
 | Loop | Brief, model, edits, checks, corrections, review | `expert::turn`, `expert::critic` |
 | Views | A layout family bound by data; pure layout, then drawing; exports | `expert::Family`, `output.rs`, `ui/artifact` |
-| Kit | Calling a model with a strict answer format, and reading the answer | `agent::turn`, `agent::prompt`, `agent::wire` |
+| Kit | Calling a model with a strict answer format, and reading the answer | `ask.rs`, `ask/schema.rs`, `ask/wire.rs` |
 | Evals | A talk, what is expected, and a count of builds that met it | `examples/eval` |
 
 ## Who uses what today
@@ -126,7 +124,9 @@ wrapped at about 92 columns; a `README.md` paragraph is one line.
     cargo test --locked --all-targets --no-fail-fast
     cargo run --locked -q -- --scene <name> --snap <file>.png --size 1280x900
 
-The last draws a scene to a picture. Look at the picture: a view that passes its tests can
+The last draws a scene to a picture, in the view its demo opens on. To see another view,
+put `"view": "<its name>"` in the demo's JSON for the run and take it out again. Look at
+the picture: a view that passes its tests can
 still read badly. A package that changes no drawing must leave every scene's picture as it
 was.
 
@@ -149,7 +149,7 @@ pass, say so.
 
 ## Work packages
 
-### K1. The kit in a place of its own — Recipe
+### K1. The kit in a place of its own — Built
 
 Move, without changing behaviour: `agent::turn::{call, structured, request, request_with,
 Usage}` to `src/ask.rs`; the schema helpers of `agent::prompt` (`object`, `list`, `text`
@@ -162,7 +162,18 @@ are: tests hold them.
 Done when: no module outside `src/agent` imports from `crate::agent` for calling a model
 or reading an answer; no helper named above is defined twice; all tests pass unchanged.
 
-### R1. A rule's base, and a rule only for some nodes — Recipe
+Built as written, with these differences. `request` and `request_with` stay in
+`agent::turn`: they pick a tier's format and provider, so they are the map agent's; they
+call `ask::structured`. `wire::open` and `wire::some` moved too, since every reader shares
+them. `clip` was two things under one name: what a model wrote is cut bare (`clip`), and
+words a brief shows end in an ellipsis, now `ask::wire::shorten`, written once for its
+five copies (`flat` in `knowledge` was `clean`). `slug` takes the spare name; the map
+agent passes "branch". `Ids` stays in each reader: one resolves against a session's
+branches, the other against an artifact's nodes, and they share only `bare` and `slug`.
+Left in `agent::prompt`, and still read from outside: the texts `OPENED`, `OPENED_LAST`
+and `REPAIR`, and the listener's prompt and format.
+
+### R1. A rule's base, and a rule only for some nodes — Built
 
 ```rust
 pub struct Rule { /* as now, and: */
@@ -181,7 +192,7 @@ not hold, or whose value the attribute cannot read (`Reads::One`, `Reads::Level`
 Tests (in `src/expert.rs`): `a_rule_held_to_some_values_passes_the_other_nodes`,
 `a_rule_is_held_only_to_values_its_attribute_can_read`.
 
-### R2. More that a rule can want — Recipe
+### R2. More that a rule can want — Built
 
 ```rust
 pub enum Wants { /* as now, and: */
@@ -211,7 +222,15 @@ say "too few" and "too many" apart writes two rules. `Wants::One` stays, and rea
 Tests: one for each variant that it finds what it should and passes what it should, and
 one for each refusal, on the model of `a_rule_is_held_to_kinds_that_could_meet_it`.
 
-### R3. Checks that a rule can now say — Recipe
+### R3. Checks that a rule can now say — Built in part; the rest needs a decision
+
+Built: two checks of the process designer are rules (`unreached`, `one_way`). The rest
+were tried and taken back. Rules are found before a function's checks, so a check that
+becomes a rule moves ahead of the checks that stay code, and the order of findings is
+held by tests and is what the expert reads in its brief. Only a check that already came
+first could move. To move the others (`no_role`, `thin_stage`, `unweighed`, `several`,
+`thin_phase`): change the order those tests expect, then one run of `expert_eval` to see
+that builds are as good. That is a few cents and the user's call.
 
 In `planner.rs`, `process.rs`, `decision.rs`, `writer.rs` and `increment.rs`, each
 hand-written check whose whole meaning is one of the wants above becomes a rule with the
@@ -222,7 +241,7 @@ date or reads a layout stays a function. Where every check of an expert became a
 Done when: every test in `tests/expert.rs` passes **with no edit to any test**. Report,
 for each expert, how many checks became rules and how many stayed.
 
-### D1. The demo with the definition — Recipe
+### D1. The demo with the definition — Built
 
 A demo is data: a title, what was said, the edits and the note. Today it is a function in
 `src/ui/artifact/scenes.rs` and a line in `ui::MADE`.
@@ -248,6 +267,27 @@ itself would refuse (`expert::apply`).
 Done when: every scene's picture is the same as before; `scenes.rs` holds no expert's
 demo; adding an expert no longer touches `src/ui`.
 
+Built: `expert::Demo` and what its JSON reads as (`expert::Made`, `expert::Line`), a file
+for each of the twelve experts in `src/expert/demo/`, and `Expert::check` refusing a demo
+that is missing, does not read, makes nothing, or holds an edit the expert refuses or one
+that changes nothing. `State::shown` builds any expert's scene and `ui::MADE` is made from
+`expert::ALL` when the app is compiled. Every scene's picture is byte for byte what it
+was. Three things are not as the recipe put them:
+
+- The JSON holds two more parts, both optional, because three demos needed them to draw
+  as before: `view` (the process is read as its flow) and `picked` (the plan, the process
+  and the causes show the words one node rests on).
+- A line of talk may name a branch as a third part: `[words, concept, branch]`. The
+  plan's talk is of the map's own subject, so two of its lines lie on the map and are not
+  set aside. With that the plan and the process came to the shape whole.
+- What an edit cites cannot be checked in `Expert::check`: the talk follows the
+  conversation every scene starts from, which the window keeps. There the cited thoughts
+  are taken as said, and a test of the window
+  (`every_demo_lands_whole_on_the_talk_it_was_made_from`) holds every demo to its talk.
+
+A scene is a plain function, so `MADE` takes its functions from a list of 32 places; a
+thirty-third expert does not compile until that list in `scenes.rs` is made longer.
+
 ### X1–X3. OKRs, PR/FAQ, risk register — Recipe, then Measured
 
 Needs R1, R2, D1. Each is one file on the model of `src/expert/retro.rs` (rules alone)
@@ -260,6 +300,20 @@ added"; with D1 they are five.
 | OKRs | `objective` (owner); `key_result` under it (from, to, owner, confidence); `initiative` under a key result | `Under { of: key_result, least: 2 }`, `Under { most: 5 }`, `Most(5)` objectives, `Attr` to, `Attr` owner, `Parent` for an initiative | Outline; Lanes (objective, key result); Table of key results |
 | PR/FAQ | `headline`, `summary`, `problem`, `solution`, `quote` (who), `start`, `question` (asked_by: customer or us) | `Any` and `One` headline; `Any` problem; `Any` solution; `Body` for a question; `Attr` who for a quote | Document; Outline; Table of questions |
 | Risk register | `risk` (likelihood, impact as levels; owner; response: avoid, reduce, transfer, accept); `sign` under a risk; `action` under a risk (owner, due) | `Attr` ×4 for a risk; `Attr` owner for an action; `Under { of: action, least: 1 }` only where likelihood and impact are high | Table (the register); Outline |
+
+Written out, since a want has no short form: "at least two key results" is
+`Under { of: &["key_result"], least: 2, most: usize::MAX }` and "no more than five" is
+`Under { of: &["key_result"], least: 0, most: 5 }`, two rules. A question excuses a node
+that lacks something (`asked: true`) and never excuses too many (`One`, `Most`). A kind
+that a `Parent` rule is held to must be allowed at the top (`top: true`), or the rule can
+never find one. A lane's cards may sit at any depth under it, so name every kind that
+should show in a lane.
+
+**X1 is built, by a smaller model from these documents alone** (2026-11-15): one file of
+188 lines, its demo, two lines in `src/expert.rs`, a line in the pinned list and four
+tests; no other expert's file and nothing in `src/ui`. It had to read `src/expert.rs` for
+the four points above, which are now written here, and it flagged one picture that read
+badly, which was a binding and was mended. No eval of it has been run.
 
 The method text of each is written last and is the part that needs care: say what the
 expert listens for, the steps in order, and what it asks. Keep to what

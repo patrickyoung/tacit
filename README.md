@@ -143,7 +143,7 @@ cargo run -- --ask-knowledge /path/to/folder "How many people should be in a mee
 
 ## Artifacts: what the experts make of the conversation
 
-The map is one reading of what was said. An **expert** reads the same conversation as something else, and what it builds is an **artifact**: typed items in a structure, each resting on the words it was taken from. There are twelve experts: a planner, an increment planner, a roadmapper, a process designer, a minute taker, a decision analyst, a strategist, a venture analyst, a facilitator, an investigator, an architect and a writer. Each is a definition (what its artifact is made of, its method, what it would not hand over, and the ways it can be read) over one loop that builds, checks, saves and draws for all of them. The plan is set out first; **A process from the same conversation** says what differs for a process, **The other experts** lists eight more, **A program increment, planned and agreed** sets out the increment planner, and **A product roadmap** the roadmapper. `design/artifacts.md` sets out the design, and `design/next-experts.md` the experts that come next and how one is added.
+The map is one reading of what was said. An **expert** reads the same conversation as something else, and what it builds is an **artifact**: typed items in a structure, each resting on the words it was taken from. There are thirteen experts: a planner, an increment planner, a goal setter, a roadmapper, a process designer, a minute taker, a decision analyst, a strategist, a venture analyst, a facilitator, an investigator, an architect and a writer. Each is a definition (what its artifact is made of, its method, what it would not hand over, and the ways it can be read) over one loop that builds, checks, saves and draws for all of them. The plan is set out first; **A process from the same conversation** says what differs for a process, **The other experts** lists eight more, **A program increment, planned and agreed** sets out the increment planner, and **A product roadmap** the roadmapper. `design/artifacts.md` sets out the design, and `design/next-experts.md` the experts that come next and how one is added.
 
 ### Building a plan
 
@@ -265,6 +265,10 @@ Capacities and the iterations' days are often not said in the room. File them as
 The review is then the meeting's agenda: its open questions and what the method finds wanting are what the room still has to settle. When both are empty and the second reader finds nothing, **Agree** records the plan with each team's vote ("Confidence: Payments 4, Web 4, Platform 3."), and whatever moves afterwards shows as changed since.
 
 Two things are not built. The planner builds when you ask, not while the talk goes on. And it reads one session, so breakout sessions recorded apart are not merged.
+
+### OKRs
+
+The **goal setter** reads a team saying what it is after this quarter. Its **OKRs** are made of objectives (what the team is after, and who owns it), key results under each (the measure, where it stands now and where it should end, who answers for it, and how sure the team is) and initiatives (the work, kept apart under the key result it moves). It is read three ways: **Outline** is the tree, **Objectives** has a lane for each objective with its key results as cards, and **Key results** is a table of the measures. Its checks are what a coach would not hand over: an objective with fewer than two key results or more than five, more than five objectives, a key result with no target, an objective or key result nobody answers for, and work that serves no key result. A question lets each pass except the sixth objective, and the goal setter never works out a target or a progress figure: they come only from what was said.
 
 ### A product roadmap
 
@@ -526,7 +530,7 @@ Headless runs do not read or write your real notebook or contact OpenRouter or H
 
 ## Structure and current scope
 
-- `src/art.rs`: the hand-drawn motifs of the earlier radial map, kept so that a session recorded with them replays. `src/artist.rs` holds what an older journal says of a mural, for the same reason.
+- `src/art.rs`: what an older session's scenes hold of the hand-drawn motifs the map once showed, kept as types so that such a session opens; nothing draws them now. `src/artist.rs` holds what an older journal says of a mural, for the same reason.
 - `src/model.rs`: original thoughts, narrative roles, branches, the parking lot, the map's charter (focus, ordering idea, narrative, links), and validated model interpretations.
 - `src/agent.rs`: the map agent's vocabulary of edits and the two ways they meet the map: strict replay from the journal, and lenient live application under each tier's licence.
 - `src/agent/`: `prompt` (the mapper's method told to each tier, and the answer schemas), `brief` (the map as the outline a turn is shown), `wire` (answers read into edits), `step` (one edit against the map), `health` (the rule-based check of the map's shape), `pace` (when each tier is due), `turn` (one model turn, its self-check, and what is remembered from one turn to the next), `worker` (the three lanes, off the UI thread).
@@ -543,7 +547,7 @@ Headless runs do not read or write your real notebook or contact OpenRouter or H
 - `src/organizer.rs`: the OpenRouter key and model settings.
 - `src/evolution.rs`: the source ledger (the words behind every thought) and retired thoughts; the whole-map revisions of older journals still replay from here.
 - `src/direction.rs`: the facilitator commands of journals written before the map agent, kept so those journals still replay.
-- `src/voice.rs`: Hex's transcription of a dropped audio or video file, by authenticated streams and exact sample uploads.
+- `src/hex.rs`: Hex's transcription of a dropped audio or video file, by authenticated streams and exact sample uploads.
 - `src/ui.rs`: Rune canvas, input and narrative view. `src/ui/room.rs` is the knowledge room: the notes read by topic, link, source and search, and the researcher's answers. `src/ui/artifact.rs` is what an expert built, read in the map's place: the tabs, the build and its progress, the views, the words and the notes an item rests on, direction and export. Under it, `catalogue` is the page of what could be made, `review` the expert's review, `board` the board, columns, fishbone and document layouts, and `scenes` the fictional artifacts the snapshots show.
 - `design/artifacts.md`: the design of artifacts and experts, with the build order and what is built so far.
 - `design/living-map.html`: the earlier conceptual exploration, independent of the Rust app.

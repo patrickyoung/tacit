@@ -25,6 +25,7 @@ pub mod day;
 pub mod decision;
 pub mod increment;
 pub mod minutes;
+pub mod okrs;
 pub mod planner;
 pub mod process;
 pub mod prompt;
@@ -69,6 +70,55 @@ pub struct Expert {
     pub signs: Option<(&'static str, &'static str)>,
     /// Its outputs: a layout family, and what of the vocabulary fills it.
     pub views: &'static [View],
+    /// What it shows of itself where no model is asked.
+    pub demo: Demo,
+}
+/// What an expert shows of itself with no model asked: a made-up talk and what it made of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Demo {
+    /// The scene's name on the command line: `roadmap`.
+    pub scene: &'static str,
+    /// `{"title", "talk": [[words, concept]], "ops": […], "note", "spent"}`, as JSON. It may
+    /// also name the `view` it is read in and the node that is `picked` ([`Made`]).
+    pub made: &'static str,
+}
+/// A demo as its JSON holds it. The talk follows the conversation every scene starts from, so
+/// its first line is thought 14, and an edit cites the lines by those numbers.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Made {
+    /// What the talk turned to: the topic its lines are set aside under.
+    pub title: String,
+    /// What was said, a thought to a line.
+    pub talk: Vec<Line>,
+    /// What the expert made of it, as the edits of one turn.
+    pub ops: Vec<Op>,
+    /// What the expert says it did.
+    pub note: String,
+    /// What it says that cost: "1 model call and 2710 tokens, $0.0059".
+    pub spent: String,
+    /// The output it is read in, by name, where that is not the expert's first.
+    #[serde(default)]
+    pub view: Option<String>,
+    /// The node whose words are shown.
+    #[serde(default)]
+    pub picked: Option<String>,
+}
+/// One line of a demo's talk, as `[words, concept]`: what was said and what the map calls it.
+/// A third names the branch of the map it lies on, where it is of the map's own subject.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Line {
+    pub words: String,
+    pub concept: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+impl Demo {
+    /// The demo as data, or why its JSON does not read as one.
+    pub fn read(&self) -> Result<Made, String> {
+        serde_json::from_str(self.made).map_err(|error| error.to_string())
+    }
 }
 /// Something the method finds wanting, as data: what every node of some kinds must have, or
 /// how many of them there may be. What that cannot say is a function (`Expert::checks`).
@@ -78,14 +128,32 @@ pub struct Rule {
     /// The kinds it is held to.
     pub kinds: &'static [&'static str],
     pub wants: Wants,
-    /// Whether a question lets it pass: one about the node or, where the rule counts the
-    /// nodes there are, any question at all. A question is the expert asking for what lacks.
+    /// Whether a question lets it pass: one about the node or, where the rule wants at least
+    /// one node (`Wants::Any`), any question at all. A question is the expert asking for what
+    /// lacks, so it never excuses too many (`Wants::One`, `Wants::Most`).
     pub asked: bool,
     /// What it says of the nodes it names, or of the artifact where it names none.
     pub says: &'static str,
     pub advice: &'static str,
+    /// The nodes it is held to, where that is not all of its kinds: each pair names an
+    /// attribute and the values that put a node under the rule. A node must meet every pair.
+    pub only: &'static [(&'static str, &'static [&'static str])],
 }
-/// What a rule holds its kinds to.
+impl Rule {
+    /// What a rule starts from: it is held to every node of its kinds. A rule says its strain,
+    /// its kinds, what it wants and its two sentences, and ends with `..Rule::BASE`.
+    pub const BASE: Rule = Rule {
+        strain: "",
+        kinds: &[],
+        wants: Wants::Any,
+        asked: false,
+        says: "",
+        advice: "",
+        only: &[],
+    };
+}
+/// What a rule holds its kinds to. Where it counts, `usize::MAX` is no upper bound, and a
+/// definition that would say "too few" and "too many" in different words writes two rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wants {
     /// Each holds this attribute.
@@ -102,6 +170,24 @@ pub enum Wants {
     Any,
     /// There is no more than one.
     One,
+    /// There are no more than this many.
+    Most(usize),
+    /// Each has text under it.
+    Body,
+    /// Each has, straight under it, between `least` and `most` nodes of the kinds in `of`:
+    /// of any kind, where it names none.
+    Under {
+        of: &'static [&'static str],
+        least: usize,
+        most: usize,
+    },
+    /// Between `least` and `most` links of the kinds in `links` run from each, or to each.
+    Ties {
+        links: &'static [&'static str],
+        to: bool,
+        least: usize,
+        most: usize,
+    },
 }
 /// A kind of node.
 pub struct Kind {
@@ -296,8 +382,25 @@ fn none(_artifact: &Artifact, _session: &Session) -> Vec<Finding> {
 impl Rule {
     /// What the rule finds wanting in an artifact.
     fn find(&self, artifact: &Artifact) -> Option<Finding> {
-        let held = |node: &&Node| self.kinds.contains(&node.kind.as_str());
+        // A rule for some values of an attribute passes every node that holds another.
+        let meant = |node: &Node| {
+            let holds = |(attr, values): &(&str, &[&str])| {
+                let held = node.attrs.get(*attr);
+                held.is_some_and(|value| values.contains(&value.as_str()))
+            };
+            self.only.iter().all(holds)
+        };
+        let held = |node: &&Node| self.kinds.contains(&node.kind.as_str()) && meant(node);
         let held = || artifact.nodes.iter().filter(held);
+        let under = |node: &Node, of: &[&str]| {
+            let counted = |child: &&Node| of.is_empty() || of.contains(&child.kind.as_str());
+            artifact.children(Some(&node.id)).filter(counted).count()
+        };
+        let tied = |node: &Node, links: &[&str], to: bool| {
+            let end = |link: &Link| if to { &link.to } else { &link.from } == &node.id;
+            let named = |link: &&Link| links.contains(&link.kind.as_str()) && end(link);
+            artifact.links.iter().filter(named).count()
+        };
         let linked = |kind: &str, node: &Node, to: bool| {
             let mut links = artifact.links.iter().filter(|link| link.kind == kind);
             links.any(|link| *if to { &link.to } else { &link.from } == node.id)
@@ -308,7 +411,15 @@ impl Rule {
             Wants::Holds(least) => artifact.children(Some(&node.id)).count() >= least,
             Wants::From(kind) => linked(kind, node, false),
             Wants::To(kind) => linked(kind, node, true),
-            Wants::Any | Wants::One => true,
+            Wants::Body => !node.body.trim().is_empty(),
+            Wants::Under { of, least, most } => (least..=most).contains(&under(node, of)),
+            Wants::Ties {
+                links,
+                to,
+                least,
+                most,
+            } => (least..=most).contains(&tied(node, links, to)),
+            Wants::Any | Wants::One | Wants::Most(_) => true,
         };
         match self.wants {
             Wants::Any => {
@@ -317,6 +428,9 @@ impl Rule {
                 lacking(self.strain, lacks, self.says, self.advice)
             }
             Wants::One => finding(self.strain, ids(held().skip(1)), self.says, self.advice),
+            Wants::Most(most) => {
+                finding(self.strain, ids(held().skip(most)), self.says, self.advice)
+            }
             _ => {
                 let passed = |node: &Node| self.asked && asked(artifact, node);
                 let short = held().filter(|node| !has(node) && !passed(node));
@@ -336,6 +450,7 @@ pub fn count(value: &str) -> Option<u32> {
 pub static ALL: &[&Expert] = &[
     &planner::PLANNER,
     &increment::INCREMENT,
+    &okrs::OKRS,
     &roadmap::ROADMAP,
     &process::DESIGNER,
     &minutes::MINUTES,
@@ -456,6 +571,10 @@ impl Expert {
         checks: none,
         signs: None,
         views: &[],
+        demo: Demo {
+            scene: "",
+            made: "",
+        },
     };
     /// "The planner", as its errors name it.
     pub fn who(&self) -> String {
@@ -528,6 +647,84 @@ impl Expert {
             return Err(format!(
                 "{} already leads to {} by {}, so this link would close a loop",
                 link.to, link.from, kind.name
+            ));
+        }
+        Ok(())
+    }
+    /// Whether its demo is one it would have made: a talk, and edits of which it refuses none.
+    /// What an edit cites is taken as said: which thoughts a scene holds is the scene's to
+    /// know, and a test of the window holds every demo to its talk.
+    fn shows(&self) -> Result<(), String> {
+        let id = self.id;
+        if self.demo.scene.is_empty() || self.demo.made.trim().is_empty() {
+            return Err(format!("The expert {id} has no demo"));
+        }
+        artifact::slug("Scene", self.demo.scene)?;
+        let made = self.demo.read();
+        let made =
+            made.map_err(|error| format!("The demo of the expert {id} is not one: {error}"))?;
+        let said = [
+            ("title", &made.title),
+            ("note", &made.note),
+            ("line of what it spent", &made.spent),
+        ];
+        if let Some((part, _)) = said.iter().find(|(_, text)| text.trim().is_empty()) {
+            return Err(format!("The demo of the expert {id} has no {part}"));
+        }
+        let unsaid = |line: &Line| line.words.trim().is_empty() || line.concept.trim().is_empty();
+        if made.talk.is_empty() || made.talk.iter().any(unsaid) {
+            return Err(format!(
+                "The demo of the expert {id} has a talk with nothing said"
+            ));
+        }
+        let cited: BTreeMap<u64, &str> = made
+            .ops
+            .iter()
+            .flat_map(|op| match op {
+                Op::Add(node) => node.cites.as_slice(),
+                Op::Edit { cites, .. } => cites.as_deref().unwrap_or_default(),
+                Op::Ask(question) => question.cites.as_slice(),
+                _ => &[],
+            })
+            .map(|id| (*id, ""))
+            .collect();
+        let shown = Shown {
+            said: &cited,
+            upto: u64::MAX,
+            user: false,
+            notes: None,
+        };
+        let blank = Artifact {
+            expert: id.into(),
+            ..Default::default()
+        };
+        let outcome = apply(self, &blank, &made.ops, &shown);
+        if let Some(refused) = outcome.rejected.first() {
+            return Err(format!(
+                "The expert {id} refuses an edit of its own demo: {}",
+                refused.reason
+            ));
+        }
+        if outcome.ops.len() != made.ops.len() {
+            return Err(format!(
+                "The demo of the expert {id} holds an edit that changes nothing"
+            ));
+        }
+        if outcome.artifact.nodes.is_empty() {
+            return Err(format!("The demo of the expert {id} makes nothing"));
+        }
+        if let Some(view) = &made.view
+            && !self.views.iter().any(|each| each.name == view)
+        {
+            return Err(format!(
+                "The demo of the expert {id} is read in {view}, which it has not"
+            ));
+        }
+        if let Some(picked) = &made.picked
+            && outcome.artifact.node(picked).is_none()
+        {
+            return Err(format!(
+                "The demo of the expert {id} picks {picked}, which it does not make"
             ));
         }
         Ok(())
@@ -738,16 +935,56 @@ impl Expert {
                     let mut links = self.links.iter().filter(|link| link.name == named);
                     links.any(|link| end(link).contains(name))
                 };
+                // A count is held between two bounds that say something.
+                let bounded = |least: usize, most: usize| {
+                    least <= most && !(least == 0 && most == usize::MAX)
+                };
                 let met = match rule.wants {
                     Wants::Attr(attr) => held.attr(attr).is_some(),
                     Wants::Parent => !held.under.is_empty(),
                     Wants::Holds(least) => least > 0 && self.kinds.iter().any(under),
                     Wants::From(named) => ends(named, false),
                     Wants::To(named) => ends(named, true),
-                    Wants::Any | Wants::One => true,
+                    Wants::Any | Wants::One | Wants::Body => true,
+                    Wants::Most(most) => most > 0,
+                    Wants::Under { of, least, most } => {
+                        let sits = |kind: &&str| {
+                            let kind = self.kinds.iter().find(|each| each.name == *kind);
+                            kind.is_some_and(under)
+                        };
+                        let some = if of.is_empty() {
+                            self.kinds.iter().any(under)
+                        } else {
+                            of.iter().all(sits)
+                        };
+                        some && bounded(least, most)
+                    }
+                    Wants::Ties {
+                        links,
+                        to,
+                        least,
+                        most,
+                    } => {
+                        let run = !links.is_empty() && links.iter().all(|link| ends(link, to));
+                        run && bounded(least, most)
+                    }
                 };
                 if !met {
                     return Err(format!("No {name} could meet the rule {}", rule.strain));
+                }
+                // A rule for some values names values its kinds can hold.
+                for (attr, values) in rule.only {
+                    let reads = held.attr(attr).map(|attr| attr.reads);
+                    let fits = |value: &&str| reads.is_some_and(|reads| reads.reads(value));
+                    if let Some(value) = values.iter().find(|value| !fits(value)) {
+                        let strain = rule.strain;
+                        return Err(format!(
+                            "The rule {strain} is held to {attr} {value}, which no {name} can hold"
+                        ));
+                    }
+                    if values.is_empty() {
+                        return Err(format!("The rule {} leaves a part out", rule.strain));
+                    }
                 }
             }
         }
@@ -760,7 +997,7 @@ impl Expert {
                 words.iter().copied().try_for_each(word)?;
             }
         }
-        Ok(())
+        self.shows()
     }
 }
 
@@ -1220,6 +1457,87 @@ mod tests {
         }
     }
     #[test]
+    fn every_expert_shows_a_demo_its_own_rules_accept() {
+        let mut scenes = BTreeSet::new();
+        for expert in ALL {
+            let made = expert.demo.read().unwrap();
+            assert!(scenes.insert(expert.demo.scene), "{}", expert.demo.scene);
+            assert!(made.ops.len() > 5, "{}", expert.id);
+        }
+        let shows = |made: &'static str| {
+            let scene = "roadmap";
+            Expert {
+                demo: Demo { scene, made },
+                ..roadmap::ROADMAP
+            }
+            .check()
+        };
+        let with = |from: &str, to: &str| {
+            let made = roadmap::ROADMAP.demo.made;
+            assert!(made.contains(from), "{from}");
+            shows(made.replacen(from, to, 1).leak())
+        };
+        assert_eq!(with("", ""), Ok(()));
+        let none = "The expert roadmapper has no demo";
+        assert_eq!(shows(" "), Err(none.into()));
+        let empty = Demo {
+            scene: "",
+            ..roadmap::ROADMAP.demo
+        };
+        let unnamed = Expert {
+            demo: empty,
+            ..roadmap::ROADMAP
+        };
+        assert_eq!(unnamed.check(), Err(none.into()));
+        let broken = shows("{\"title\": \"Where invoicing goes\"}").unwrap_err();
+        assert!(
+            broken.starts_with("The demo of the expert roadmapper is not one: missing field"),
+            "{broken}"
+        );
+        // A part it does not know is not read past.
+        let unknown = with("\"note\"", "\"was\": \"\", \"note\"").unwrap_err();
+        assert!(
+            unknown.starts_with("The demo of the expert roadmapper is not one: unknown field"),
+            "{unknown}"
+        );
+        let silent = "The demo of the expert roadmapper has no note";
+        let note = "Laid out three outcomes, eleven capabilities over three horizons and what was \
+            ruled out.";
+        assert_eq!(with(note, " "), Err(silent.into()));
+        let unsaid = "The demo of the expert roadmapper has a talk with nothing said";
+        assert_eq!(with("\"Three horizons\"", "\"\""), Err(unsaid.into()));
+        // An edit the method refuses: a kind it has not, a place it may not sit, a link it
+        // may not join.
+        let kind = "The expert roadmapper refuses an edit of its own demo: There is no kind \
+            feature; the kinds are horizon, outcome, capability and exclusion";
+        assert_eq!(
+            with("\"kind\": \"exclusion\"", "\"kind\": \"feature\""),
+            Err(kind.into())
+        );
+        let refused = with("\"to\": \"now\"", "\"to\": \"payroll\"").unwrap_err();
+        assert!(
+            refused.starts_with("The expert roadmapper refuses an edit"),
+            "{refused}"
+        );
+        let twice = "The demo of the expert roadmapper holds an edit that changes nothing";
+        let title = "{\"op\": \"title\", \"title\": \"Where invoicing goes\"},";
+        assert_eq!(with(title, &format!("{title}{title}")), Err(twice.into()));
+        let view = "The demo of the expert roadmapper is read in Flow, which it has not";
+        assert_eq!(
+            with("\"note\"", "\"view\": \"Flow\", \"note\""),
+            Err(view.into())
+        );
+        let picked = "The demo of the expert roadmapper picks payrol, which it does not make";
+        assert_eq!(
+            with("\"note\"", "\"picked\": \"payrol\", \"note\""),
+            Err(picked.into())
+        );
+        assert_eq!(
+            with("\"note\"", "\"picked\": \"payroll\", \"note\""),
+            Ok(())
+        );
+    }
+    #[test]
     fn a_timeline_is_bound_to_attributes_that_read_as_days() {
         let bound = |start, end| {
             let family = Family::Timeline {
@@ -1276,6 +1594,7 @@ mod tests {
             asked: true,
             says: "These lack it",
             advice: "Give it.",
+            ..Rule::BASE
         };
         let held = |rules: Vec<Rule>| {
             Expert {
@@ -1298,6 +1617,35 @@ mod tests {
             assert_eq!(ruled(able, wants), Ok(()), "{wants:?}");
         }
         assert_eq!(ruled(outcome, Wants::Holds(1)), Ok(()));
+        let (none, all) = (0, usize::MAX);
+        let under = |of, least, most| Wants::Under { of, least, most };
+        let ties = |links, to, least, most| Wants::Ties {
+            links,
+            to,
+            least,
+            most,
+        };
+        let planned: &[&str] = &["planned_for"];
+        assert_eq!(ruled(outcome, under(able, 1, all)), Ok(()));
+        assert_eq!(ruled(outcome, under(&[], none, 5)), Ok(()));
+        assert_eq!(ruled(able, ties(planned, false, 1, 1)), Ok(()));
+        assert_eq!(ruled(able, Wants::Body), Ok(()));
+        assert_eq!(ruled(able, Wants::Most(3)), Ok(()));
+        // No horizon sits under an outcome, no plan runs to a capability, and a count is held
+        // between two bounds that say something.
+        let never = |kind: &str| Err(format!("No {kind} could meet the rule lacks"));
+        assert_eq!(
+            ruled(outcome, under(&["horizon"], 1, all)),
+            never("outcome")
+        );
+        assert_eq!(ruled(outcome, under(able, none, all)), never("outcome"));
+        assert_eq!(ruled(outcome, under(able, 3, 2)), never("outcome"));
+        assert_eq!(
+            ruled(able, ties(planned, true, 1, all)),
+            never("capability")
+        );
+        assert_eq!(ruled(able, ties(&[], false, 1, all)), never("capability"));
+        assert_eq!(ruled(able, Wants::Most(0)), never("capability"));
         // A capability has no measure, nothing sits under it and no plan runs to it; an outcome
         // sits under nothing and is planned for nothing; and nothing is short of holding none.
         let never = |kind: &str| Err(format!("No {kind} could meet the rule lacks"));
@@ -1323,6 +1671,124 @@ mod tests {
         };
         assert_eq!(held(vec![unsaid]), part);
         assert!(held(vec![rule("lacks it", able, Wants::Parent)]).is_err());
+    }
+    #[test]
+    fn a_rule_is_held_only_to_values_its_attribute_can_read() {
+        let held = |only| {
+            let rule = Rule {
+                strain: "unsure",
+                kinds: &["capability"],
+                wants: Wants::Attr("serves"),
+                says: "These are a guess and serve nothing",
+                advice: "Say what each serves.",
+                only,
+                ..Rule::BASE
+            };
+            Expert {
+                rules: Vec::leak(vec![rule]),
+                ..roadmap::ROADMAP
+            }
+            .check()
+        };
+        assert_eq!(held(&[("confidence", &["low", "medium"])]), Ok(()));
+        let never = |what: &str| {
+            let said = format!("The rule unsure is held to {what}, which no capability can hold");
+            Err(said)
+        };
+        assert_eq!(
+            held(&[("confidence", &["maybe"])]),
+            never("confidence maybe")
+        );
+        assert_eq!(held(&[("measure", &["low"])]), never("measure low"));
+        let part = Err("The rule unsure leaves a part out".into());
+        assert_eq!(held(&[("confidence", &[])]), part);
+    }
+    /// A small tree for the rules to be tried on: two outcomes, the first with two capabilities
+    /// under it, one of them written out and a guess, and a plan for one.
+    fn tried() -> Artifact {
+        let node = |id: &str, kind: &str, parent: Option<&str>| Node {
+            id: id.into(),
+            kind: kind.into(),
+            label: id.into(),
+            parent: parent.map(Into::into),
+            ..Node::default()
+        };
+        let mut pay = node("pay", "capability", Some("faster"));
+        pay.body = "Clients pay by card from the email.".into();
+        pay.attrs.insert("confidence".into(), "low".into());
+        let mut chase = node("chase", "capability", Some("faster"));
+        chase.attrs.insert("confidence".into(), "high".into());
+        let planned = |from: &str| Link {
+            from: from.into(),
+            to: "now".into(),
+            kind: "planned_for".into(),
+            ..Link::default()
+        };
+        Artifact {
+            nodes: vec![
+                node("now", "horizon", None),
+                node("faster", "outcome", None),
+                node("easier", "outcome", None),
+                pay,
+                chase,
+            ],
+            links: vec![planned("pay"), planned("pay")],
+            ..Artifact::default()
+        }
+    }
+    /// What a rule of this want finds in the tree, by the nodes it names.
+    fn found(kinds: &'static [&'static str], wants: Wants, only: &'static [Only]) -> Vec<String> {
+        let rule = Rule {
+            strain: "tried",
+            kinds,
+            wants,
+            says: "These",
+            advice: "Mend them.",
+            only,
+            ..Rule::BASE
+        };
+        let found = rule.find(&tried());
+        found.map(|finding| finding.nodes).unwrap_or_default()
+    }
+    type Only = (&'static str, &'static [&'static str]);
+    #[test]
+    fn a_rule_counts_what_sits_under_a_node_what_is_tied_to_it_and_how_many_there_are() {
+        let (able, outcome): (&[&str], &[&str]) = (&["capability"], &["outcome"]);
+        let all = usize::MAX;
+        let under = |of, least, most| Wants::Under { of, least, most };
+        assert_eq!(found(outcome, under(able, 1, all), &[]), ["easier"]);
+        assert_eq!(found(outcome, under(able, 0, 1), &[]), ["faster"]);
+        // No horizon sits under an outcome, and something of any kind sits under one of them.
+        assert_eq!(found(outcome, under(&["horizon"], 1, all), &[]).len(), 2);
+        assert_eq!(found(outcome, under(&[], 1, all), &[]), ["easier"]);
+        let ties = |least, most| Wants::Ties {
+            links: &["planned_for"],
+            to: false,
+            least,
+            most,
+        };
+        assert_eq!(found(able, ties(1, all), &[]), ["chase"]);
+        assert_eq!(found(able, ties(1, 1), &[]), ["pay", "chase"]);
+        let led = Wants::Ties {
+            links: &["planned_for"],
+            to: true,
+            least: 0,
+            most: 1,
+        };
+        assert_eq!(found(&["horizon"], led, &[]), ["now"]);
+        assert_eq!(found(able, Wants::Body, &[]), ["chase"]);
+        assert_eq!(found(able, Wants::Most(1), &[]), ["chase"]);
+        assert!(found(able, Wants::Most(2), &[]).is_empty());
+    }
+    #[test]
+    fn a_rule_held_to_some_values_passes_the_other_nodes() {
+        let able: &[&str] = &["capability"];
+        assert_eq!(found(able, Wants::Attr("why"), &[]), ["pay", "chase"]);
+        let low: &[Only] = &[("confidence", &["low"])];
+        assert_eq!(found(able, Wants::Attr("why"), low), ["pay"]);
+        // A node that does not hold the attribute at all is not under the rule either.
+        let sized: &[Only] = &[("confidence", &["low", "high"]), ("why", &["x"])];
+        assert!(found(able, Wants::Attr("serves"), sized).is_empty());
     }
     #[test]
     fn a_definition_says_every_part_an_expert_is_known_by() {
@@ -1354,10 +1820,17 @@ mod tests {
                 attrs,
                 cites: true,
             }]));
+            // Goals alone: the planner's own demo holds tasks, which this vocabulary has not.
+            let made = r#"{"title": "The week", "talk": [["We want the week back.", "The week"]],
+                "ops": [{"op": "add", "id": "week", "kind": "goal", "label": "The week back",
+                    "cites": [14]}],
+                "note": "Set the goal down.", "spent": "1 model call"}"#;
+            let scene = "plan";
             Expert {
                 kinds,
                 links: &[],
                 views: &[],
+                demo: Demo { scene, made },
                 ..planner::PLANNER
             }
             .check()
