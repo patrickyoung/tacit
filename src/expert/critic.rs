@@ -9,7 +9,7 @@
 //! remark that names no fault it was asked to look for, a node that is not there or a thought
 //! it was not shown is not kept.
 use super::turn::Ask;
-use super::{Calendar, Expert, brief, day, prompt, said};
+use super::{Calendar, Expert, borrowed, brief, day, prompt, voiced};
 use crate::artifact::{self, Artifact, Remark};
 use crate::ask::schema::{list, object, text};
 use crate::model::Session;
@@ -253,7 +253,9 @@ pub fn review(
     calendar: &Calendar,
     ask: Ask<'_>,
 ) -> Result<Vec<Remark>, String> {
-    let said = said(session);
+    // The reader is shown who said each thought, as the expert was.
+    let voiced = voiced(session);
+    let said = borrowed(&voiced);
     if artifact.nodes.is_empty() || said.range(..artifact.seen).next().is_none() {
         return Ok(vec![]);
     }

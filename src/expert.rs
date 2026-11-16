@@ -14,6 +14,7 @@
 //! what it sets is kept: an expert's own turns then leave those parts as they are.
 use crate::artifact::{self, Artifact, Link, Node, Op};
 use crate::model::Session;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod architect;
@@ -27,9 +28,11 @@ pub mod increment;
 pub mod minutes;
 pub mod okrs;
 pub mod planner;
+pub mod prfaq;
 pub mod process;
 pub mod prompt;
 pub mod retro;
+pub mod risks;
 pub mod roadmap;
 pub mod swot;
 pub mod turn;
@@ -461,6 +464,8 @@ pub static ALL: &[&Expert] = &[
     &cause::CAUSE,
     &architect::ARCHITECT,
     &writer::WRITER,
+    &prfaq::PRFAQ,
+    &risks::RISKS,
 ];
 pub fn find(id: &str) -> Option<&'static Expert> {
     ALL.iter().copied().find(|expert| expert.id == id)
@@ -1074,6 +1079,36 @@ pub fn said(session: &Session) -> BTreeMap<u64, &str> {
         }
     }
     said
+}
+/// What [`said`] gives, as a brief shows it: the speaker's name before the words, where a
+/// thought has one. With nobody named it is [`said`], word for word. Words the map folded into
+/// another thought are their own speaker's, where the session still knows who that was.
+pub fn voiced(session: &Session) -> BTreeMap<u64, Cow<'_, str>> {
+    let parked = session.parked.iter().map(|parked| &parked.thought);
+    let retired = session.retired.iter().map(|retired| &retired.thought);
+    let standing = session.thoughts.iter().chain(parked);
+    let mut who: BTreeMap<u64, &str> = BTreeMap::new();
+    // A thought that stands speaks for itself; one that was folded away is asked last.
+    for thought in retired.chain(standing) {
+        match thought.speaker.as_deref() {
+            Some(speaker) => who.insert(thought.id, speaker),
+            None => who.remove(&thought.id),
+        };
+    }
+    let mut voiced = BTreeMap::new();
+    for (id, words) in said(session) {
+        let words = match who.get(&id) {
+            Some(speaker) => Cow::Owned(format!("{speaker}: {words}")),
+            None => Cow::Borrowed(words),
+        };
+        voiced.insert(id, words);
+    }
+    voiced
+}
+/// What [`voiced`] gave, as the words a brief is written from.
+pub fn borrowed<'a>(voiced: &'a BTreeMap<u64, Cow<'_, str>>) -> BTreeMap<u64, &'a str> {
+    let words = voiced.iter().map(|(id, words)| (*id, words.as_ref()));
+    words.collect()
 }
 /// Whether something was said that an artifact which has read up to `seen` has not. Not
 /// `next_id > seen`: an undone capture leaves `next_id` raised with nothing new to read.
@@ -1830,6 +1865,7 @@ mod tests {
                 kinds,
                 links: &[],
                 views: &[],
+                rules: &[],
                 demo: Demo { scene, made },
                 ..planner::PLANNER
             }

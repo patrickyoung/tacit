@@ -1,0 +1,26 @@
+{
+  "title": "Invoices from the job sheet",
+  "talk": [
+    ["Tradespeople say the invoice is the last thing they do and the first thing they forget.", "Invoices get forgotten"],
+    ["A plumber finishes on Friday and the bill goes out the next Thursday, if at all.", "Bills go out a week late"],
+    ["The idea: the invoice is made from the job sheet, on the phone, before the van leaves.", "Invoice from the job sheet"],
+    ["The first version starts from a photo of the job sheet.", "Start from a photo"],
+    ["Jo, a plumber with two vans, said: I would rather lose a job than chase a bill.", "Jo on chasing bills"],
+    ["To start you sign up with a phone number and photograph the first job sheet.", "Sign up with a phone number"],
+    ["A customer asked whether it takes card payments. Yes, through the card reader we already use.", "Card payments"],
+    ["Nobody has asked whether an accountant can read the invoice.", "Accountant reads it"]
+  ],
+  "ops": [
+    {"op": "title", "title": "Invoices from the job sheet"},
+    {"op": "add", "id": "headline", "kind": "headline", "label": "Tradespeople send the invoice the day the job is done", "cites": [14, 16]},
+    {"op": "add", "id": "summary", "kind": "summary", "label": "Summary", "body": "Small trade firms lose money because the invoice goes out late or not at all. The app makes the invoice from the job sheet on the phone, before the van leaves, so it goes out the same day. The first version starts from a photo of the job sheet.", "cites": [14, 15, 16, 17]},
+    {"op": "add", "id": "problem", "kind": "problem", "label": "Invoices go out a week late", "body": "A plumber finishes on Friday and the bill goes out the next Thursday, if at all.", "cites": [15]},
+    {"op": "add", "id": "solution", "kind": "solution", "label": "The invoice is made from the job sheet", "body": "The invoice is made on the phone from the job sheet, before the van leaves.", "cites": [16, 17]},
+    {"op": "add", "id": "jo", "kind": "quote", "label": "On chasing bills", "body": "I would rather lose a job than chase a bill.", "attrs": {"who": "Jo, a plumber with two vans"}, "cites": [18]},
+    {"op": "add", "id": "start", "kind": "start", "label": "Sign up with a phone number", "body": "Sign up with a phone number, then photograph the first job sheet.", "cites": [19]},
+    {"op": "add", "id": "card-payments", "kind": "question", "label": "Can it take card payments?", "body": "Yes, through the card reader the team already uses.", "attrs": {"asked_by": "customer"}, "cites": [20]},
+    {"op": "ask", "id": "accountant", "about": [], "text": "Can the customer's accountant read the invoice?", "cites": [21]}
+  ],
+  "note": "Wrote the press release as a headline, a summary, the problem and the solution, a quote from Jo, how to start, and one customer question with its answer, and asked whether an accountant can read the invoice.",
+  "spent": "1 model call and 3010 tokens, $0.0068"
+}

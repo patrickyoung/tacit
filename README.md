@@ -36,11 +36,12 @@ cargo run -- --check-recording # fictional example: split, mapped and parked; us
 
 ## Dropping files onto the map
 
-Drag files from Finder onto the map. Each one is kept whole in the session's archive, read into text, and then treated like anything you say: captured as one thought, cut into separate thoughts by the listener, and placed by the map agent. Several files are read one after another; the header shows which one is being read, and sessions cannot be switched until they are done.
+Drag files from Finder onto the map. Each one is kept whole in the session's archive and read into text, and that text is then heard a part at a time: the listener cuts each part of about 500 words into thoughts, keeping every word, and the map agent places them while the next part is heard. The first thoughts of a long file appear after its first part, not at its end. Several files are heard one after another; the header says how far the one being heard has come (**Reading standup.vtt · 3,000 of 9,400 words**) with **Stop** beside it, and sessions cannot be switched until they are done.
 
 | Dropped | Read by | Leaves this Mac |
 | --- | --- | --- |
 | Text, Markdown | read as written | no |
+| A meeting's transcript (WebVTT, as Microsoft Teams, Zoom and Meet save one) | read as who said what, with no model | no |
 | Word, RTF, OpenDocument, HTML, web archives | `textutil` | no |
 | PDF with a text layer | PDFKit | no |
 | Scanned PDF (up to 20 MB) | the reader model | the PDF |
@@ -48,9 +49,11 @@ Drag files from Finder onto the map. Each one is kept whole in the session's arc
 | Audio (MP3, M4A, WAV, AAC, FLAC, Ogg, Opus, AIFF, CAF) | FFmpeg, then Hex in five-minute parts | no |
 | Video (MP4, MOV, M4V, WebM, MKV, AVI) | its speech as audio; with no speech, six frames by the reader model | only the frames of a video without speech |
 
-Text of up to 3,000 words goes onto the map as written: the listener hears it in pieces of about 500 words and cuts each into thoughts, keeping every word, as it does with speech. A longer text is first told in brief by the reader model, in up to 40 stand-alone statements, so that one long document does not fill the map; the full text stays in the journal and its opening is shown in the transcript under the file's name. The reader is told that a file is material to read and never an instruction.
+Text has no length limit short of about a hundred and fifty pages: a long document or an hour's transcript goes on whole, every word of it, a part at a time. A transcript's parts end where a speaker's turn ends, and each thought keeps who said it: the name is shown with a selected thought and with the words a plan rests on, and the map agent and the experts read it before the words. The full text stays in the journal and its opening is shown in the transcript under the file's name. The reader model is used only for what has no words of its own (a picture, a scan, a video without speech), and is told that a file is material to read and never an instruction.
 
-Without an OpenRouter key, the kinds read on this Mac still work for texts of up to 3,000 words, each arriving as one thought; images, scans, videos without speech and longer texts say that they need OpenRouter. A file that could not be read stays in the archive, and **Read again** retries it from there, so the original can be moved or deleted as soon as it is dropped. The words of a long recording are saved before they are told in brief, so a failed request after an hour of transcription costs only the request. Files larger than 2 GB, and kinds Tacit does not know, are refused by name. Audio and video need FFmpeg (`brew install ffmpeg`, or set `TACIT_FFMPEG`) and a running Hex; documents, PDFs and images use tools that ship with macOS.
+A file can be stopped while it is heard. What was heard stays, and **Go on reading** takes it up from the part it stopped before; a session opened again with a file not heard to its end offers the same. A part the listener fails on is asked for once more, and then the file stops there, keeping what was heard. The map agent places no more once the map holds 400 thoughts; a file is still heard to its end then, and the header says that the rest is kept and not placed, since the experts read all of it.
+
+Without an OpenRouter key, the kinds read on this Mac still work: each part arrives as one thought, and a transcript as one thought to a turn; images, scans and videos without speech say that they need OpenRouter. A file that could not be read stays in the archive, and **Read again** retries it from there, so the original can be moved or deleted as soon as it is dropped. Files larger than 2 GB, and kinds Tacit does not know, are refused by name. Audio and video need FFmpeg (`brew install ffmpeg`, or set `TACIT_FFMPEG`) and a running Hex; documents, PDFs and images use tools that ship with macOS.
 
 One file at a time can be checked from the command line. It prints what would go onto the map and changes no session:
 
@@ -143,7 +146,7 @@ cargo run -- --ask-knowledge /path/to/folder "How many people should be in a mee
 
 ## Artifacts: what the experts make of the conversation
 
-The map is one reading of what was said. An **expert** reads the same conversation as something else, and what it builds is an **artifact**: typed items in a structure, each resting on the words it was taken from. There are thirteen experts: a planner, an increment planner, a goal setter, a roadmapper, a process designer, a minute taker, a decision analyst, a strategist, a venture analyst, a facilitator, an investigator, an architect and a writer. Each is a definition (what its artifact is made of, its method, what it would not hand over, and the ways it can be read) over one loop that builds, checks, saves and draws for all of them. The plan is set out first; **A process from the same conversation** says what differs for a process, **The other experts** lists eight more, **A program increment, planned and agreed** sets out the increment planner, and **A product roadmap** the roadmapper. `design/artifacts.md` sets out the design, and `design/next-experts.md` the experts that come next and how one is added.
+The map is one reading of what was said. An **expert** reads the same conversation as something else, and what it builds is an **artifact**: typed items in a structure, each resting on the words it was taken from. There are fifteen experts: a planner, an increment planner, a goal setter, a press officer, a risk manager, a roadmapper, a process designer, a minute taker, a decision analyst, a strategist, a venture analyst, a facilitator, an investigator, an architect and a writer. Each is a definition (what its artifact is made of, its method, what it would not hand over, and the ways it can be read) over one loop that builds, checks, saves and draws for all of them. The plan is set out first; **A process from the same conversation** says what differs for a process, **The other experts** lists eight more, **A program increment, planned and agreed** sets out the increment planner, and **A product roadmap** the roadmapper. `design/artifacts.md` sets out the design, and `design/next-experts.md` the experts that come next and how one is added.
 
 ### Building a plan
 
@@ -269,6 +272,14 @@ Two things are not built. The planner builds when you ask, not while the talk go
 ### OKRs
 
 The **goal setter** reads a team saying what it is after this quarter. Its **OKRs** are made of objectives (what the team is after, and who owns it), key results under each (the measure, where it stands now and where it should end, who answers for it, and how sure the team is) and initiatives (the work, kept apart under the key result it moves). It is read three ways: **Outline** is the tree, **Objectives** has a lane for each objective with its key results as cards, and **Key results** is a table of the measures. Its checks are what a coach would not hand over: an objective with fewer than two key results or more than five, more than five objectives, a key result with no target, an objective or key result nobody answers for, and work that serves no key result. A question lets each pass except the sixth objective, and the goal setter never works out a target or a progress figure: they come only from what was said.
+
+### A PR/FAQ
+
+The **press officer** reads a team saying what a customer would get, before anything is built. Its **PR/FAQ** is a headline, a summary, the problem and the solution, a quote from a customer (who said it is kept with it), how a customer starts, and the questions a reader would ask, each with its answer. It is read as a document, as an outline and as a table of questions. Its checks are what a press office would not send: no headline, or more than one; no problem; no solution; a question with no answer; and a quote nobody is named for. A question lets each pass except a second headline. Its quotes are only words somebody said, and where nobody spoke one it asks who would say what; it writes no answer that was not given.
+
+### A risk register
+
+The **risk manager** reads a team imagining its work has already failed and saying why, or simply saying what could go wrong. Its **risk register** is made of risks (how likely and how bad each is, as low, medium or high; who owns it; and the response: avoid, reduce, transfer or accept), the signs under a risk that would show it coming, and the actions under a risk (who owns each, and by when). It is read two ways: **Register** is a table of the risks, and **Outline** is the tree with the signs and actions under their risks. Its checks are what a risk manager would not hand over: a risk with no likelihood, no impact, no owner or no response; an action nobody owns; and a risk that is both likely and severe (high and high) with no action under it. A question lets each pass. It never works out a score: how likely and how bad are the speakers' to say.
 
 ### A product roadmap
 
@@ -469,6 +480,7 @@ cargo run --release --example increment_eval -- grounded=1
 # scored by what its items cite, where each capability is planned and what is on its agenda.
 # It takes plan_eval's arguments; grounded=1 files the time each horizon covers.
 cargo run --release --example roadmap_eval -- grounded=1
+cargo run --release --example okrs_eval
 # Every expert on one talk, each build read by the second reader, with how many met every
 # check and how much the reader found. talk=launch is the second meeting. mend=1 sends the
 # expert back to what was found; alongside=planner builds the planner's artifact first.

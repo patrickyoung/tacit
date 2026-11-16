@@ -39,7 +39,7 @@ fn main() {
                 tacit::organizer::CloudConfig::from_env()?
             };
             let reader = tacit::ingest::Reader::new(config);
-            let reading = reader.read(path, &name, kind, &|note| eprintln!("{note}"), &|_| {})?;
+            let reading = reader.read(path, &name, kind, &|note| eprintln!("{note}"))?;
             println!(
                 "Read {name} as {kind:?}: {} words in the file, {} on the map",
                 reading.text.split_whitespace().count(),

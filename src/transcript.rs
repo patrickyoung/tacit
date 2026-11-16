@@ -139,12 +139,36 @@ pub fn vtt(text: &str) -> Option<Vec<Turn>> {
 }
 
 /// A transcript as the app keeps it: a line to a turn, the speaker's name before the words.
+/// A turn nobody is named for stands as its words, with a bare `: ` before them where they
+/// would otherwise read as somebody's, so that [`turn`] reads every line back as it was.
 pub fn written(turns: &[Turn]) -> String {
     let line = |turn: &Turn| match &turn.speaker {
         Some(speaker) => format!("{speaker}: {}", turn.text),
+        None if turn.text.starts_with(": ") || named_line(&turn.text).is_some() => {
+            format!(": {}", turn.text)
+        }
         None => turn.text.clone(),
     };
     turns.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// The name a kept line opens with, and the words after it. A name is a few words with no
+/// question or exclamation in them: anything else before a colon is part of what was said.
+fn named_line(line: &str) -> Option<(&str, &str)> {
+    let (name, words) = line.split_once(": ")?;
+    let plain = !name.is_empty() && name.len() <= 80 && !name.contains(['?', '!', ':']);
+    (plain && name.split_whitespace().count() <= 6).then_some((name, words))
+}
+
+/// One line of a kept transcript ([`written`]), read back: who spoke, and their words.
+pub fn turn(line: &str) -> (Option<&str>, &str) {
+    if let Some(words) = line.strip_prefix(": ") {
+        return (None, words);
+    }
+    match named_line(line) {
+        Some((name, words)) => (Some(name), words),
+        None => (None, line),
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +271,28 @@ mod tests {
         let text = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v Ann>Ready?</v> <v Ben>Yes.</v>";
         let turns = vtt(text).unwrap();
         assert_eq!(written(&turns), "Ann: Ready?\nBen: Yes.");
+    }
+
+    #[test]
+    fn a_kept_line_reads_back_as_who_said_what() {
+        let nobody = |text: &str| Turn {
+            speaker: None,
+            start_ms: None,
+            text: text.into(),
+        };
+        let turns = [
+            turn("O'Neil, Dana", 0, "Note: we ship on the ninth."),
+            nobody("And again"),
+            nobody("Note: bring laptops"),
+            nobody(": odd, but said"),
+            nobody("Why now? Reason: the audit."),
+        ];
+        let kept = written(&turns);
+        let back: Vec<_> = kept.lines().map(super::turn).collect();
+        let was = turns
+            .iter()
+            .map(|turn| (turn.speaker.as_deref(), turn.text.as_str()));
+        assert_eq!(back, was.collect::<Vec<_>>());
     }
 
     #[test]

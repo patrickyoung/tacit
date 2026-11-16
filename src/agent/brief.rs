@@ -212,7 +212,7 @@ pub fn place(
                 "#{} in {}: {:?}",
                 t.id,
                 t.category.as_deref().unwrap_or_default(),
-                shorten(&t.text, 320)
+                shorten(&t.voiced(), 320)
             );
         }
     }
@@ -223,7 +223,7 @@ pub fn place(
         } else {
             ""
         };
-        let _ = writeln!(out, "#{}{wanted}: {:?}", t.id, shorten(&t.text, 1500));
+        let _ = writeln!(out, "#{}{wanted}: {:?}", t.id, shorten(&t.voiced(), 1500));
     }
     strains(session, &mut out, stands, false);
     Some((out, targets))
@@ -250,7 +250,7 @@ fn whole(session: &Session, holds: &BTreeSet<u64>, user: bool) -> String {
     }
     let said = |t: &Thought, pad: &str, out: &mut String| {
         if worded.contains(&t.id) {
-            let _ = writeln!(out, "{pad}     said: {:?}", shorten(&t.text, 420));
+            let _ = writeln!(out, "{pad}     said: {:?}", shorten(&t.voiced(), 420));
         }
     };
     let mut out = String::new();
@@ -279,7 +279,7 @@ fn whole(session: &Session, holds: &BTreeSet<u64>, user: bool) -> String {
         out.push_str("\nUNFILED\n");
         for t in unfiled {
             let wanted = if t.kept || t.pinned { " · kept" } else { "" };
-            let _ = writeln!(out, "#{}{wanted}: {:?}", t.id, shorten(&t.text, 1200));
+            let _ = writeln!(out, "#{}{wanted}: {:?}", t.id, shorten(&t.voiced(), 1200));
         }
     }
     if !session.parked.is_empty() {

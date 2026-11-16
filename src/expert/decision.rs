@@ -1,7 +1,9 @@
 //! The decision analyst: talk about a choice becomes the decision laid out: what is being
 //! decided, the options, what speaks for and against each, and what it turns on. A definition
 //! only: the loop that runs it is `super::turn`.
-use super::{Attr, Demo, Expert, Family, Finding, Kind, Reads, View, asked, finding, ids, of};
+use super::{
+    Attr, Demo, Expert, Family, Finding, Kind, Reads, Rule, View, Wants, finding, ids, of,
+};
 use crate::artifact::Artifact;
 use crate::model::Session;
 
@@ -100,34 +102,36 @@ const GROUNDING: &str = "Options, what speaks for and against them and where the
 
 /// What a decision analyst would not hand over: a choice with one option, an option nobody
 /// weighed, and more than one decision in one layout.
+const RULES: &[Rule] = &[
+    Rule {
+        strain: "unweighed",
+        kinds: &["option"],
+        wants: Wants::Holds(1),
+        asked: true,
+        says: "These options have nothing for or against them and no question asks",
+        advice: "Add what was said for and against each, or ask in one question about all of them.",
+        ..Rule::BASE
+    },
+    Rule {
+        strain: "several",
+        kinds: &["decision"],
+        wants: Wants::One,
+        says: "There is more than one decision here",
+        advice: "Keep the one the talk is about; make the others options, criteria or questions of it.",
+        ..Rule::BASE
+    },
+];
+/// What the rules cannot say: a choice with one option, where nothing at all was asked.
 fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
     let unasked = artifact.questions.is_empty();
     let options = of(artifact, "option").count();
     let lone = of(artifact, "option").filter(|_| options == 1 && unasked);
-    let unweighed = of(artifact, "option").filter(|node| {
-        artifact.children(Some(&node.id)).next().is_none() && !asked(artifact, node)
-    });
-    let several = of(artifact, "decision").skip(1);
-    let found = [
-        finding(
-            "one_option",
-            ids(lone),
-            "This is the only option and no question asks what else was considered",
-            "Add the other options that were said, or ask what else was considered.",
-        ),
-        finding(
-            "unweighed",
-            ids(unweighed),
-            "These options have nothing for or against them and no question asks",
-            "Add what was said for and against each, or ask in one question about all of them.",
-        ),
-        finding(
-            "several",
-            ids(several),
-            "There is more than one decision here",
-            "Keep the one the talk is about; make the others options, criteria or questions of it.",
-        ),
-    ];
+    let found = [finding(
+        "one_option",
+        ids(lone),
+        "This is the only option and no question asks what else was considered",
+        "Add the other options that were said, or ask what else was considered.",
+    )];
     found.into_iter().flatten().collect()
 }
 
@@ -141,6 +145,7 @@ pub static DECISION: Expert = Expert {
     kinds: KINDS,
     builder: BUILDER,
     grounding: GROUNDING,
+    rules: RULES,
     checks,
     views: VIEWS,
     demo: Demo {

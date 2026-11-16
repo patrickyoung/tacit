@@ -232,6 +232,21 @@ five, more than five objectives, a key result with no target, an objective or ke
 nobody answers for, or work that serves no key result. It is rules alone: no `checks`
 function, no new family and no edit to another expert's file.
 
+The press officer (`src/expert/prfaq.rs`) is the fourteenth. Its artifact, `prfaq`, holds a
+headline, a summary, a problem, a solution, quotes (who said each), how a customer starts,
+and questions a customer or we asked, each answered. It is read as a document, as an
+outline and as a table of questions. It would not hand over a headline missing or a second
+one, a problem or a solution missing, a question with no answer, or a quote nobody is named
+for. Its checks are rules alone, and its one demo is a made-up talk of eight thoughts.
+
+The risk manager (`src/expert/risks.rs`) is the fifteenth, the pre-mortem. Its artifact,
+`risks`, holds risks (likelihood and impact as levels, owner, response: avoid, reduce,
+transfer or accept), and under a risk its signs and its actions (owner, due). It is read as
+a register (a table of the risks) and as an outline; the heat map waits for axes in the
+matrix (G1). It would not hand over a risk with no likelihood, impact, owner or response,
+an action nobody owns, or a risk high in both likelihood and impact with no action under
+it, the last a rule held only to those values (`Rule.only`). It is rules alone.
+
 Every artifact is also checked for a node whose cited thoughts are gone
 (`expert::findings`), whichever expert keeps it.
 

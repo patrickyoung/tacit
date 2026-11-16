@@ -12,7 +12,8 @@
 //! and what it builds may follow a note it opened. A note says how such work is done. It never
 //! says what was decided: that is the conversation's.
 use super::{
-    Calendar, Expert, Finding, Rejection, Shown, apply, brief, findings, prompt, said, wire,
+    Calendar, Expert, Finding, Rejection, Shown, apply, borrowed, brief, findings, prompt, voiced,
+    wire,
 };
 use crate::artifact::{self, Artifact, ArtifactEvent, Op, Remark};
 use crate::knowledge::Library;
@@ -382,7 +383,9 @@ fn direct(
     };
     let instruction = artifact::direction(instruction)?;
     report(Progress::Doing(format!("Changing the {work} as you asked")))?;
-    let said = said(job.session);
+    // A turn reads who said each thought with its words, where the session names them.
+    let voiced = voiced(job.session);
+    let said = borrowed(&voiced);
     let recent = recent(&said, current.seen);
     let reading = brief::Reading {
         new: &[],
@@ -443,7 +446,9 @@ pub fn build(
     if let Some(instruction) = job.instruction {
         return direct(job, instruction, ask, report);
     }
-    let said = said(job.session);
+    // A turn reads who said each thought with its words, where the session names them.
+    let voiced = voiced(job.session);
+    let said = borrowed(&voiced);
     let mut artifact = job.current.cloned().unwrap_or_else(|| Artifact {
         expert: expert.id.into(),
         ..Default::default()

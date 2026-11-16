@@ -38,6 +38,10 @@ pub struct Thought {
     /// The user brought this back from the parking lot; the agent may not park it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
+    /// Who said it, where what was read names them: a transcript does. A thought cut from
+    /// another is its speaker's too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
     pub id: u64,
     pub text: String,
     pub role: Role,
@@ -46,6 +50,13 @@ pub struct Thought {
     pub category: Option<String>,
 }
 impl Thought {
+    /// Its words as a brief shows them: the speaker's name before them, where it has one.
+    pub fn voiced(&self) -> std::borrow::Cow<'_, str> {
+        match &self.speaker {
+            Some(speaker) => format!("{speaker}: {}", self.text).into(),
+            None => self.text.as_str().into(),
+        }
+    }
     pub fn map_label(&self) -> &str {
         self.concept.as_deref().unwrap_or(&self.text)
     }
@@ -181,6 +192,7 @@ impl Session {
             evidence: vec![],
             concept: None,
             kept: false,
+            speaker: None,
             id,
             text: text.into(),
             role: classify(text),

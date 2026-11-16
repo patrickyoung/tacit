@@ -123,6 +123,7 @@ impl Plan {
                 category: Some(c.category.clone()),
                 pinned: old.is_some_and(|t| t.pinned),
                 kept: old.is_some_and(|t| t.kept),
+                speaker: old.and_then(|t| t.speaker.clone()),
             });
         }
         // Model IDs are deterministic and cannot reserve or reuse arbitrary history IDs.

@@ -927,3 +927,21 @@ fn branches_read_in_the_order_a_mapper_gives_them() {
         "Only the steward restructures the map"
     );
 }
+
+#[test]
+fn the_map_agent_is_shown_who_said_a_thought_where_someone_is_named() {
+    let mut session = talk(&["The tests passed yesterday.", "We pilot on Monday."]);
+    let holds = BTreeSet::new();
+    let plain = brief::direct(&session, &holds, "Tidy the map.");
+    assert!(
+        plain.contains("#1: \"The tests passed yesterday.\""),
+        "{plain}"
+    );
+    session.thoughts[0].speaker = Some("Priya Shah".into());
+    let named = brief::direct(&session, &holds, "Tidy the map.");
+    let line = "#1: \"Priya Shah: The tests passed yesterday.\"";
+    assert_eq!(
+        named,
+        plain.replace("#1: \"The tests passed yesterday.\"", line)
+    );
+}

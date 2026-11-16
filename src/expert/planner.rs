@@ -3,7 +3,8 @@
 //! it: the loop that runs it is `super::turn`, and the views that draw it are written once
 //! for each family.
 use super::{
-    Attr, Demo, Expert, Family, Finding, Kind, LinkKind, Reads, View, finding, ids, leads,
+    Attr, Demo, Expert, Family, Finding, Kind, LinkKind, Reads, Rule, View, Wants, finding, ids,
+    leads,
 };
 use crate::artifact::{Artifact, Node};
 use crate::model::Session;
@@ -163,6 +164,15 @@ fn spoken(label: &str) -> String {
 ///
 /// Whether a question asks about a task is read from what the question is about, never from
 /// its words: the talk may be in any language.
+const RULES: &[Rule] = &[Rule {
+    strain: "thin_phase",
+    kinds: &["phase"],
+    wants: Wants::Holds(2),
+    says: "These phases group fewer than two things",
+    advice: "Move what a phase holds up and remove the phase, unless more of that stage was said.",
+    ..Rule::BASE
+}];
+/// What the rule cannot say: all of it but the phase that groups nothing.
 fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
     let of = |kind: &'static str| artifact.nodes.iter().filter(move |node| node.kind == kind);
     // Something only floated is nobody's to do yet.
@@ -206,7 +216,6 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
             stuck.push(link.from.clone());
         }
     }
-    let thin = of("phase").filter(|node| artifact.children(Some(&node.id)).count() < 2);
     let mut read: BTreeMap<String, usize> = BTreeMap::new();
     for task in of("task") {
         *read.entry(spoken(&task.label)).or_default() += 1;
@@ -239,12 +248,6 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
             "Unlink the one that was not said.",
         ),
         finding(
-            "thin_phase",
-            ids(thin),
-            "These phases group fewer than two things",
-            "Move what a phase holds up and remove the phase, unless more of that stage was said.",
-        ),
-        finding(
             "twice",
             ids(twice),
             "These tasks read the same as another",
@@ -271,6 +274,7 @@ pub static PLANNER: Expert = Expert {
     links: LINKS,
     builder: BUILDER,
     grounding: GROUNDING,
+    rules: RULES,
     checks,
     views: VIEWS,
     demo: Demo {

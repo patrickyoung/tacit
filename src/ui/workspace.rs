@@ -409,7 +409,8 @@ fn drawer(s: &State) -> El {
     let can_switch = !s.directing()
         && s.queued_direction.is_none()
         && s.pending_recordings.is_empty()
-        && s.reading.is_empty();
+        && s.reading.is_empty()
+        && s.feed.is_none();
     let mut list = col().gap(2.0).grow(1.0).min_h(0.0).scroll(ScrollSpec {
         stick_bottom: false,
     });
@@ -649,6 +650,7 @@ fn transcript(s: &State) -> El {
             })
             // What a file said is shown under the file's name, below.
             .filter(|(n, _, _)| !s.projection.attachment_links.values().any(|t| t == n))
+            .filter(|(n, _, _)| !s.projection.heard_in.contains_key(n))
             .collect::<Vec<_>>();
         originals.sort_by_key(|(n, _, _)| *n);
         for (_, id, words) in originals {
@@ -741,6 +743,11 @@ fn selected(s: &State) -> Option<El> {
             (place, MUTED)
         }
         None => (session.placement_path(t), color(t.role)),
+    };
+    // Who said it comes first, where what was read names them.
+    let place = match &t.speaker {
+        Some(speaker) => format!("{speaker} · {place}"),
+        None => place,
     };
     let mut controls = row().gap(6.0).center_y().child(
         label(place.clone(), 11.0, tone)
@@ -1536,6 +1543,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
             header = header.child(kit::progress(reading, "file-progress"));
         }
+        if let Some(feed) = &s.feed {
+            // A file being heard says how far it has come, and can be stopped there.
+            let heard = State::heard_of(feed.done, feed.words);
+            let reading = format!("Reading {} · {heard}", feed.name);
+            header = header
+                .child(kit::progress(reading, "feed-progress"))
+                .child(kit::tool(None, "Stop", "stop-reading", State::stop_reading));
+        }
         if let Some(job) = s.filing.first() {
             let mut filing = if job.note.is_empty() {
                 format!("Filing {}…", job.name)
@@ -1665,6 +1680,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 State::retry_file,
             ));
         }
+        if s.file_resume && !s.read_only {
+            notice = notice.child(kit::tool(
+                Some(Icon::Retry),
+                "Go on reading",
+                "resume-file",
+                State::resume_reading,
+            ));
+        }
         center = center.child(notice.child(kit::icon_button(
             Icon::Close,
             "Dismiss",
@@ -1672,6 +1695,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             |s| {
                 s.file_notice.clear();
                 s.file_retry = None;
+                s.file_resume = false;
             },
         )));
     }

@@ -171,7 +171,7 @@ const RULES: &[Rule] = &[
 
 /// The goal setter. `method` goes up when its vocabulary or its method changes.
 pub static OKRS: Expert = Expert {
-    id: "okrs",
+    id: "goal-setter",
     artifact: "okrs",
     name: "OKRs",
     says: "What the team is after: objectives, the key results that would show them reached, and the work behind each.",

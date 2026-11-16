@@ -1515,10 +1515,10 @@ fn findings_come_in_one_order_and_say_what_to_do() {
         found(&plan, &session),
         [
             "gone: sign-lease",
+            "thin_phase: fit-out",
             "no_owner: paint-walls",
             "no_date: paint-walls",
             "loop: order-stock, stock-order",
-            "thin_phase: fit-out",
             "twice: order-stock, stock-order",
             "loose: late-stock",
         ]
@@ -1529,10 +1529,10 @@ fn findings_come_in_one_order_and_say_what_to_do() {
         notes,
         [
             "What these rested on was removed from the conversation: sign-lease. Cite what else each rests on, or remove it if nothing does.",
+            "These phases group fewer than two things: fit-out. Move what a phase holds up and remove the phase, unless more of that stage was said.",
             "These tasks have no owner and no question asks who: paint-walls. Give each the owner that was said, or ask who owns them in one question about all of them.",
             "These tasks have no date and no question asks when: paint-walls. Give each the day that was said, or ask by when in one question about all of them.",
             "These wait, by depends_on, for something that waits for them: order-stock, stock-order. Unlink the one that was not said.",
-            "These phases group fewer than two things: fit-out. Move what a phase holds up and remove the phase, unless more of that stage was said.",
             "These tasks read the same as another: order-stock, stock-order. Keep one, with the thoughts both rest on, and remove the other.",
             "These sit at the top beside the goal: late-stock. Move each under the goal, or under the part of the plan it belongs to.",
         ]
@@ -4179,17 +4179,17 @@ fn what_a_process_lacks_is_found_in_one_order_and_says_what_to_do() {
         then("chase", "wait", ""),
         then("wait", "chase", ""),
     ]);
-    // What every expert finds comes first, then the designer's own in its order.
+    // What every expert finds comes first, then the designer's rules, then what only code can say.
     assert_eq!(
         amiss(&process, &session),
         [
             "gone: check",
             "unreached: file",
             "one_way: complete",
-            "unnamed_way: over",
-            "no_way_out: chase, wait",
             "no_role: pay",
             "thin_stage: checking",
+            "unnamed_way: over",
+            "no_way_out: chase, wait",
         ]
     );
     let findings = expert::findings(&DESIGNER, &process, &session);
@@ -4200,10 +4200,10 @@ fn what_a_process_lacks_is_found_in_one_order_and_says_what_to_do() {
             "What these rested on was removed from the conversation: check. Cite what else each rests on, or remove it if nothing does.",
             "Nothing leads to these and no question asks what does: file. Link what comes before each to it with then, as it was said, or ask what leads to them in one question about all of them.",
             "These decisions have fewer than two ways on and no question asks what else can happen: complete. Link each to what follows each answer with then, labelled with that answer, or ask what happens otherwise in a question about the decision.",
-            "These decisions have a way on that names no answer: over. Link each of their ways on again, with the answer it is for as the label.",
-            "These go round with no way out, and no question asks how it ends: chase, wait. Link the way out of the loop as it was said, or ask how it ends in one question about all of them.",
             "These steps have no role and no question asks who: pay. Give each the role that was said, or ask who does them in one question about all of them.",
             "These stages group fewer than two things: checking. Move what a stage holds up and remove the stage, unless more of that part was said.",
+            "These decisions have a way on that names no answer: over. Link each of their ways on again, with the answer it is for as the label.",
+            "These go round with no way out, and no question asks how it ends: chase, wait. Link the way out of the loop as it was said, or ask how it ends in one question about all of them.",
         ]
     );
 }
@@ -4341,7 +4341,7 @@ fn every_expert_is_offered_in_its_place_and_keeps_an_artifact_of_its_own() {
         [
             ("planner", "plan"),
             ("increment-planner", "increment"),
-            ("okrs", "okrs"),
+            ("goal-setter", "okrs"),
             ("roadmapper", "roadmap"),
             ("process-designer", "process"),
             ("minute-taker", "minutes"),
@@ -4352,6 +4352,8 @@ fn every_expert_is_offered_in_its_place_and_keeps_an_artifact_of_its_own() {
             ("investigator", "causes"),
             ("architect", "architecture"),
             ("writer", "brief"),
+            ("press-officer", "prfaq"),
+            ("risk-manager", "risks"),
         ]
     );
     for each in expert::ALL {
@@ -4700,7 +4702,7 @@ fn a_decision_wants_more_than_one_option_and_each_weighed() {
     ];
     assert_eq!(
         wants(&DECISION, &ops),
-        ["one_option: own", "unweighed: own"]
+        ["unweighed: own", "one_option: own"]
     );
     ops.push(add(
         "cheap",
@@ -5020,6 +5022,229 @@ fn a_brief_wants_a_summary_and_text_under_every_heading() {
     ));
     ops.push(moved("who", Some("upkeep")));
     assert_eq!(wants(&WRITER, &ops), NOTHING);
+}
+
+/// A node of a PR/FAQ, at the top, with its text.
+fn prose(id: &str, kind: &str, label: &str, body: &str) -> Op {
+    Op::Add(Node {
+        body: body.into(),
+        ..node(id, kind, label, None, &[1])
+    })
+}
+/// A PR/FAQ their expert finds nothing wanting in: a headline, a problem, a solution, and one
+/// question answered.
+fn press() -> Vec<Op> {
+    vec![
+        prose(
+            "headline",
+            "headline",
+            "Invoices go out the day the job is done",
+            "",
+        ),
+        prose(
+            "problem",
+            "problem",
+            "Invoices go out a week late",
+            "Bills go out the next week.",
+        ),
+        prose(
+            "solution",
+            "solution",
+            "The invoice is made from the job sheet",
+            "It is made on the phone.",
+        ),
+        prose(
+            "cards",
+            "question",
+            "Can it take card payments?",
+            "Yes, through the card reader.",
+        ),
+    ]
+}
+
+#[test]
+fn a_prfaq_has_one_headline_a_problem_and_a_solution() {
+    use expert::prfaq::PRFAQ;
+    assert_eq!(wants(&PRFAQ, &press()), NOTHING);
+    let mut ops = press();
+    ops.retain(|op| !matches!(op, Op::Add(node) if node.kind == "headline"));
+    assert_eq!(wants(&PRFAQ, &ops), ["no_headline: "]);
+    // A question may ask for the headline, and it then passes.
+    let asked = ask("say", &[], "What should the headline say?", &[1]);
+    assert_eq!(wants(&PRFAQ, &[ops.clone(), vec![asked]].concat()), NOTHING);
+    // Two headlines are one too many, and a question does not excuse the second.
+    let second = prose("other", "headline", "Second headline", "");
+    let two = [press(), vec![second]].concat();
+    assert_eq!(wants(&PRFAQ, &two), ["many_headlines: other"]);
+    let which = ask("which", &["other"], "Which headline is it?", &[1]);
+    assert_eq!(
+        wants(&PRFAQ, &[two, vec![which]].concat()),
+        ["many_headlines: other"]
+    );
+    // Without a problem or a solution there is nothing to say, and a question excuses neither.
+    let bare = [prose("headline", "headline", "Invoices go out", "")];
+    assert_eq!(wants(&PRFAQ, &bare), ["no_problem: ", "no_solution: "]);
+    let about = ask("about", &[], "What is the customer's problem?", &[1]);
+    assert_eq!(
+        wants(&PRFAQ, &[bare.to_vec(), vec![about]].concat()),
+        NOTHING
+    );
+}
+
+#[test]
+fn a_question_has_its_answer_and_a_quote_names_who_said_it() {
+    use expert::prfaq::PRFAQ;
+    let unanswered = prose("payments", "question", "Can it take card payments?", "");
+    let mut ops = press();
+    ops.retain(|op| !matches!(op, Op::Add(node) if node.id == "cards"));
+    ops.push(unanswered);
+    assert_eq!(wants(&PRFAQ, &ops), ["unanswered: payments"]);
+    let answer = ask("answer", &["payments"], "What is the answer?", &[1]);
+    assert_eq!(
+        wants(&PRFAQ, &[ops.clone(), vec![answer]].concat()),
+        NOTHING
+    );
+    // A quote is words somebody said, and it names who said them.
+    let quote = |attrs: &[(&str, &str)]| {
+        with(
+            attrs,
+            Node {
+                body: "I would rather lose a job than chase a bill.".into(),
+                ..node("jo", "quote", "On chasing bills", None, &[1])
+            },
+        )
+    };
+    let unnamed = [press(), vec![quote(&[])]].concat();
+    assert_eq!(wants(&PRFAQ, &unnamed), ["unnamed_quote: jo"]);
+    let named = [
+        press(),
+        vec![quote(&[("who", "Jo, a plumber with two vans")])],
+    ]
+    .concat();
+    assert_eq!(wants(&PRFAQ, &named), NOTHING);
+}
+
+#[test]
+fn a_question_is_asked_by_a_customer_or_by_us() {
+    use expert::prfaq::PRFAQ;
+    let kept = keeps(&PRFAQ, &press());
+    let said = talk(&["What was said."]);
+    let by = |who: &str| {
+        with(
+            &[("asked_by", who)],
+            node("late", "question", "Is it late?", None, &[1]),
+        )
+    };
+    assert!(reasons(&tries(&PRFAQ, &kept, &said, &[by("customer")])).is_empty());
+    assert!(reasons(&tries(&PRFAQ, &kept, &said, &[by("us")])).is_empty());
+    assert_eq!(
+        reasons(&tries(&PRFAQ, &kept, &said, &[by("partner")])).len(),
+        1
+    );
+}
+
+/// A risk held to how likely and how bad it is, and owned with a response.
+fn danger(id: &str, likelihood: &str, impact: &str) -> Op {
+    let held = [
+        ("likelihood", likelihood),
+        ("impact", impact),
+        ("owner", "Mira"),
+        ("response", "reduce"),
+    ];
+    with(&held, node(id, "risk", id, None, &[1]))
+}
+/// What the risk manager finds wanting in a register made of these edits.
+fn feared(ops: &[Op]) -> Vec<String> {
+    use expert::risks::RISKS;
+    wants(&RISKS, ops)
+}
+
+#[test]
+fn a_risk_says_how_likely_how_bad_who_owns_it_and_the_response() {
+    assert_eq!(feared(&[danger("vendor", "medium", "high")]), NOTHING);
+    let bare = [add("vendor", "risk", "The vendor goes under", None, &[1])];
+    assert_eq!(
+        feared(&bare),
+        [
+            "no_likelihood: vendor",
+            "no_impact: vendor",
+            "no_owner: vendor",
+            "no_response: vendor"
+        ]
+    );
+    let held = set(
+        "vendor",
+        &[
+            ("likelihood", "low"),
+            ("impact", "medium"),
+            ("owner", "Sam"),
+        ],
+    );
+    let owned = [bare.to_vec(), vec![held]].concat();
+    assert_eq!(feared(&owned), ["no_response: vendor"]);
+    // A question lets each pass: the speakers are the ones to say.
+    let how = ask("how", &["vendor"], "What will we do about it?", &[1]);
+    assert_eq!(feared(&[bare.to_vec(), vec![how]].concat()), NOTHING);
+}
+
+#[test]
+fn a_likely_and_severe_risk_wants_an_action_and_a_lesser_one_does_not() {
+    let severe = [danger("outage", "high", "high")];
+    assert_eq!(feared(&severe), ["no_action: outage"]);
+    // Likely but not severe, or severe but not likely, wants no action.
+    assert_eq!(feared(&[danger("outage", "high", "medium")]), NOTHING);
+    assert_eq!(feared(&[danger("outage", "low", "high")]), NOTHING);
+    // A sign under it is not an action.
+    let sign = add(
+        "alerts",
+        "sign",
+        "Alerts fire at night",
+        Some("outage"),
+        &[1],
+    );
+    let watched = [severe.to_vec(), vec![sign]].concat();
+    assert_eq!(feared(&watched), ["no_action: outage"]);
+    let action = |pairs: &[(&str, &str)]| {
+        let fix = node(
+            "failover",
+            "action",
+            "Test the failover",
+            Some("outage"),
+            &[1],
+        );
+        with(pairs, fix)
+    };
+    let owned = action(&[("owner", "Sam"), ("due", "2026-12-04")]);
+    assert_eq!(feared(&[watched.clone(), vec![owned]].concat()), NOTHING);
+    let what = ask("what", &["outage"], "What will we do about it?", &[1]);
+    assert_eq!(feared(&[severe.to_vec(), vec![what]].concat()), NOTHING);
+    // An action nobody owns is found, until a question asks who.
+    let loose = [severe.to_vec(), vec![action(&[])]].concat();
+    assert_eq!(feared(&loose), ["no_owner: failover"]);
+    let who = ask("who", &["failover"], "Who takes it?", &[1]);
+    assert_eq!(feared(&[loose, vec![who]].concat()), NOTHING);
+}
+
+#[test]
+fn a_sign_and_an_action_sit_under_a_risk_and_a_response_is_one_of_four() {
+    use expert::risks::RISKS;
+    let kept = keeps(&RISKS, &[danger("vendor", "low", "high")]);
+    let said = talk(&["What was said."]);
+    let refused = |op: Op| reasons(&tries(&RISKS, &kept, &said, &[op])).len();
+    assert_eq!(
+        refused(add("watch", "sign", "Late invoices", None, &[1])),
+        1
+    );
+    assert_eq!(refused(add("call", "action", "Call them", None, &[1])), 1);
+    let nested = add("other", "risk", "Another", Some("vendor"), &[1]);
+    assert_eq!(refused(nested), 1);
+    let sign = add("watch", "sign", "Late invoices", Some("vendor"), &[1]);
+    assert_eq!(refused(sign), 0);
+    for response in ["avoid", "reduce", "transfer", "accept"] {
+        assert_eq!(refused(set("vendor", &[("response", response)])), 0);
+    }
+    assert_eq!(refused(set("vendor", &[("response", "ignore")])), 1);
+    assert_eq!(refused(set("vendor", &[("impact", "huge")])), 1);
 }
 
 fn remark(strain: &str, about: &[&str], text: &str, cites: &[u64]) -> Remark {
@@ -6200,4 +6425,45 @@ fn what_the_team_is_unsure_of_is_asked_about_before_it_is_planned_nearest() {
     // Half sure is sure enough, and a doubt about what is far off can wait.
     assert_eq!(drives(&[set("card", &[("confidence", "medium")])]), NOTHING);
     assert_eq!(drives(&[set("tax", &[("confidence", "low")])]), NOTHING);
+}
+
+#[test]
+fn a_brief_names_who_said_a_thought_and_is_as_it_was_where_nobody_is_named() {
+    let session = talk(&[
+        "We want to open the shop in December.",
+        "Lena signs the lease.",
+    ]);
+    let plan = Artifact {
+        expert: "planner".into(),
+        seen: 3,
+        ..Artifact::default()
+    };
+    let calendar = Calendar::default();
+    // With nobody named, what a turn and a second reader are shown is what was said, to the byte.
+    let said = expert::said(&session);
+    let voiced = expert::voiced(&session);
+    assert_eq!(expert::borrowed(&voiced), said);
+    let new: Vec<(u64, &str)> = said.iter().map(|(id, words)| (*id, *words)).collect();
+    let plain = briefed(&plan, &calendar, &new);
+    let read = critic::write(&PLANNER, &plan, &said, &calendar).0;
+    assert!(plain.contains("#2: \"Lena signs the lease.\"\n"), "{plain}");
+    // A thought somebody is named for is shown as theirs, and the others as before.
+    let mut session = session.clone();
+    session.thoughts[1].speaker = Some("Lena Ortiz".into());
+    let voiced = expert::voiced(&session);
+    let voiced = expert::borrowed(&voiced);
+    assert_eq!(voiced[&1], "We want to open the shop in December.");
+    assert_eq!(voiced[&2], "Lena Ortiz: Lena signs the lease.");
+    let new: Vec<(u64, &str)> = voiced.iter().map(|(id, words)| (*id, *words)).collect();
+    let named = briefed(&plan, &calendar, &new);
+    let line = "#2: \"Lena Ortiz: Lena signs the lease.\"\n";
+    assert_eq!(
+        named,
+        plain.replace("#2: \"Lena signs the lease.\"\n", line)
+    );
+    let reread = critic::write(&PLANNER, &plan, &voiced, &calendar).0;
+    assert_eq!(
+        reread,
+        read.replace("#2: \"Lena signs the lease.\"\n", line)
+    );
 }

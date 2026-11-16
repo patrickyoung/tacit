@@ -159,9 +159,26 @@ const RULES: &[Rule] = &[
         advice: "Link each to what follows each answer with then, labelled with that answer, or ask what happens otherwise in a question about the decision.",
         ..Rule::BASE
     },
+    Rule {
+        strain: "no_role",
+        kinds: &["step"],
+        wants: Wants::Attr("role"),
+        asked: true,
+        says: "These steps have no role and no question asks who",
+        advice: "Give each the role that was said, or ask who does them in one question about all of them.",
+        ..Rule::BASE
+    },
+    Rule {
+        strain: "thin_stage",
+        kinds: &["stage"],
+        wants: Wants::Holds(2),
+        says: "These stages group fewer than two things",
+        advice: "Move what a stage holds up and remove the stage, unless more of that part was said.",
+        ..Rule::BASE
+    },
 ];
-/// What the rules cannot say, or what is found after something they cannot say: findings come
-/// in one order, the rules' first.
+/// What the rules cannot say: a decision with a way on that names no answer, and a loop with
+/// no way out.
 fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
     let of = |kind: &'static str| artifact.nodes.iter().filter(move |node| node.kind == kind);
     let asked = |node: &Node| {
@@ -193,8 +210,6 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
     let round = artifact.nodes.iter();
     let round = round.filter(|node| !ends.contains(node.id.as_str()) && returns(node));
     let round = round.filter(|node| !asked(node));
-    let nobody = of("step").filter(|node| !node.attrs.contains_key("role") && !asked(node));
-    let thin = of("stage").filter(|node| artifact.children(Some(&node.id)).count() < 2);
 
     let found = [
         finding(
@@ -208,18 +223,6 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
             ids(round),
             "These go round with no way out, and no question asks how it ends",
             "Link the way out of the loop as it was said, or ask how it ends in one question about all of them.",
-        ),
-        finding(
-            "no_role",
-            ids(nobody),
-            "These steps have no role and no question asks who",
-            "Give each the role that was said, or ask who does them in one question about all of them.",
-        ),
-        finding(
-            "thin_stage",
-            ids(thin),
-            "These stages group fewer than two things",
-            "Move what a stage holds up and remove the stage, unless more of that part was said.",
         ),
     ];
     found.into_iter().flatten().collect()

@@ -161,8 +161,8 @@ pub async fn sift(
     usage: &mut Usage,
 ) -> Result<Vec<String>, String> {
     let count = tokens(text).len();
-    if count == 0 || count > 12000 || text.len() > 96000 {
-        return Err("Recording too long to split automatically; full transcript kept".into());
+    if count == 0 {
+        return Err("Nothing was said to separate".into());
     }
     if count < BRIEF {
         return Ok(vec![text.to_owned()]);
@@ -185,6 +185,28 @@ pub async fn sift(
         thoughts.extend(cut);
     }
     Ok(thoughts)
+}
+/// How many bytes of `text` are heard next, where a long text is heard a part at a time: the
+/// first of its [`pieces`]. A transcript (`turns`: a line to a turn) is parted where a turn
+/// ends, and a turn too long for one part is cut at a sentence as other text is.
+pub fn part(text: &str, turns: bool) -> usize {
+    let first = pieces(text)[0].len();
+    if !turns {
+        return first;
+    }
+    let (mut end, mut words) = (0, 0);
+    for line in text.split_inclusive('\n') {
+        words += line.split_whitespace().count();
+        if end > 0 && words > PIECE {
+            break;
+        }
+        end += line.len();
+        if words > PIECE + PIECE / 4 {
+            // One turn is more than a part: the cut falls inside it.
+            return first.min(end);
+        }
+    }
+    end
 }
 /// A long recording as the pieces it is heard in: every byte kept, in order. A piece ends with
 /// a sentence where one ends in its second half, and a short remainder stays with the last.

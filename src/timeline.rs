@@ -133,6 +133,14 @@ pub enum Event {
         attachment: String,
         thought_id: u64,
     },
+    /// A file's text has been heard up to this byte of it, and these thoughts came of the
+    /// part just heard. A long file is heard a part at a time; `upto` 0 says it has begun.
+    AttachmentHeard {
+        attachment: String,
+        upto: usize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        thoughts: Vec<u64>,
+    },
     /// What an expert made of the conversation changed. `artifact` names which: `plan`.
     ArtifactChanged {
         artifact: String,
@@ -251,6 +259,10 @@ pub struct Projection {
     /// What each attachment says. Shared, since a long document is copied with every event.
     pub readings: std::collections::BTreeMap<String, std::sync::Arc<str>>,
     pub attachment_links: std::collections::BTreeMap<String, u64>,
+    /// How many bytes of each file's text have been heard, for a file heard a part at a time.
+    pub heard: std::collections::BTreeMap<String, usize>,
+    /// The file each thought was heard in, where it was heard a part at a time.
+    pub heard_in: std::collections::BTreeMap<u64, String>,
     /// What experts made of the conversation, by name. Shared, as the readings are.
     pub artifacts: std::collections::BTreeMap<String, std::sync::Arc<crate::artifact::Artifact>>,
 }
@@ -559,8 +571,33 @@ impl Projection {
                     return Err(io::Error::other("Reading has no attachment"));
                 }
                 // A file read again after a failure says what it said the last time it was read.
+                // Should it say something else, nothing of that has been heard.
+                if self
+                    .readings
+                    .get(attachment)
+                    .is_some_and(|was| **was != **text)
+                {
+                    self.heard.remove(attachment);
+                }
                 self.readings
                     .insert(attachment.clone(), text.as_str().into());
+            }
+            Event::AttachmentHeard {
+                attachment,
+                upto,
+                thoughts,
+            } => {
+                let Some(reading) = self.readings.get(attachment) else {
+                    return Err(io::Error::other("Hearing has no reading"));
+                };
+                let before = self.heard.get(attachment).copied().unwrap_or(0);
+                if *upto > reading.len() || *upto < before || !reading.is_char_boundary(*upto) {
+                    return Err(io::Error::other("Hearing is out of step"));
+                }
+                self.heard.insert(attachment.clone(), *upto);
+                for thought in thoughts {
+                    self.heard_in.insert(*thought, attachment.clone());
+                }
             }
             Event::AttachmentLinked {
                 attachment,

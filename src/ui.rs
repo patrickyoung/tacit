@@ -96,6 +96,62 @@ struct FileJob {
     read: bool,
     note: String,
 }
+/// A dropped file being heard a part at a time: each part is asked of the listener, and its
+/// thoughts are journaled before the next is asked for.
+struct Feed {
+    attachment: String,
+    name: String,
+    /// The words heard so far, the words there are, and the thoughts they came to.
+    done: usize,
+    words: usize,
+    thoughts: usize,
+    /// The part the listener is asked for, and how often in a row it failed.
+    asked: Option<Part>,
+    tries: u32,
+}
+/// One part of a file as it is sent to be heard.
+struct Part {
+    id: u64,
+    /// The byte of the file's text this part ends before.
+    upto: usize,
+    /// Its words, with no speaker's name among them.
+    text: String,
+    /// Who speaks from which byte of `text` on, where the file names its speakers.
+    speakers: Vec<(usize, Option<String>)>,
+}
+impl Part {
+    /// The part as thoughts where there is no listener to ask: a thought to a turn, or the
+    /// part as one thought.
+    fn turns(&self) -> Vec<String> {
+        let starts = self.speakers.iter().map(|(start, _)| *start);
+        let ends = starts.clone().skip(1).chain([self.text.len()]);
+        let turns: Vec<String> = starts
+            .zip(ends)
+            .map(|(start, end)| self.text[start..end].to_owned())
+            .collect();
+        match turns.is_empty() {
+            true => vec![self.text.clone()],
+            false => turns,
+        }
+    }
+    /// Who is speaking at this byte of its words.
+    fn speaker(&self, at: usize) -> Option<&str> {
+        let turn = self.speakers.iter().rev().find(|(start, _)| *start <= at);
+        turn.and_then(|(_, speaker)| speaker.as_deref())
+    }
+}
+/// A count as it is read: `9,400`.
+fn counted(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
 /// A dropped file on its way into the knowledge base.
 struct Filing {
     id: u64,
@@ -178,6 +234,14 @@ pub struct State {
     /// What went wrong with a dropped file, and the attachment to read again if it was kept.
     file_notice: String,
     file_retry: Option<String>,
+    /// Whether the notice offers to go on with the files not heard to their end.
+    file_resume: bool,
+    /// The file being heard a part at a time, those that wait their turn, and the listener
+    /// that hears them: one of its own, so that a part is never taken for a typed thought.
+    feed: Option<Feed>,
+    feed_queue: std::collections::VecDeque<String>,
+    feed_worker: Option<tacit::recording::Worker>,
+    next_part: u64,
     /// The knowledge base the map agents read from, and the librarian that files into it.
     librarian: Option<tacit::knowledge::librarian::Worker>,
     library: Option<std::sync::Arc<tacit::knowledge::Library>>,
@@ -306,6 +370,7 @@ impl State {
     fn can_switch_session(&mut self) -> bool {
         if !self.pending_recordings.is_empty()
             || !self.reading.is_empty()
+            || self.feed.is_some()
             || !self.filing.is_empty()
             || self.directing()
             || self.queued_direction.is_some()
@@ -440,6 +505,11 @@ impl State {
             drop_over: false,
             file_notice: String::new(),
             file_retry: None,
+            file_resume: false,
+            feed: None,
+            feed_queue: Default::default(),
+            feed_worker: None,
+            next_part: 1,
             librarian: None,
             library: None,
             knowledge_root: None,
@@ -803,11 +873,10 @@ impl State {
     }
     /// The dropped file a thought was read from, by the name it was dropped under.
     fn file_of(&self, thought: u64) -> Option<&str> {
-        let (id, _) = self
-            .projection
-            .attachment_links
-            .iter()
-            .find(|(_, linked)| **linked == thought)?;
+        let links = &self.projection.attachment_links;
+        let linked = || links.iter().find(|(_, linked)| **linked == thought);
+        let heard = self.projection.heard_in.get(&thought);
+        let id = heard.or_else(|| linked().map(|(id, _)| id))?;
         let attachment = self.projection.attachments.iter().find(|a| &a.id == id)?;
         Some(&attachment.name)
     }
@@ -826,10 +895,6 @@ impl State {
                 self.file_notice = format!("Tacit cannot read {name} yet");
                 continue;
             };
-            if self.projection.session.thoughts.len() >= tacit::agent::MAX_THOUGHTS {
-                self.file_notice = format!("The map is full · {name} was not added");
-                break;
-            }
             let job = self.next_file;
             let request = tacit::ingest::Request {
                 job,
@@ -1032,21 +1097,6 @@ impl State {
                 }
             }
             Outcome::Progress(note) => self.reading[index].note = note,
-            Outcome::Text(text) => {
-                let job = &self.reading[index];
-                let Some(attachment) = job.attachment.clone().filter(|_| !job.read) else {
-                    return;
-                };
-                if self
-                    .dispatch(tacit::timeline::Event::AttachmentRead { attachment, text })
-                    .is_ok()
-                {
-                    self.reading[index].read = true;
-                    self.reading[index].note = "Telling it in brief".into();
-                } else {
-                    self.reading.remove(index);
-                }
-            }
             Outcome::Read(Ok(reading)) => {
                 let job = self.reading.remove(index);
                 self.capture_file(job, reading);
@@ -1062,51 +1112,341 @@ impl State {
             }
         }
     }
+    /// A file has been read: its words are journaled once, and then heard a part at a time.
     fn capture_file(&mut self, job: FileJob, reading: tacit::ingest::Reading) {
+        let Some(attachment) = job.attachment.clone() else {
+            // Nothing keeps the file: its words are heard as if they had been typed.
+            self.hear(&reading.thought);
+            return;
+        };
         let mut events = vec![];
-        if let Some(attachment) = job.attachment.as_ref().filter(|_| !job.read) {
+        if !job.read {
             events.push(tacit::timeline::Event::AttachmentRead {
                 attachment: attachment.clone(),
                 text: reading.text,
             });
         }
-        // What the file says is kept even when the map has no room left for it.
-        let room = self.projection.session.thoughts.len() < tacit::agent::MAX_THOUGHTS
-            && !reading.thought.trim().is_empty();
-        let thought_id = self.projection.session.next_id;
-        if room {
-            events.push(tacit::timeline::Event::SessionChanged {
-                change: SessionEvent::capture(&self.projection.session, &reading.thought),
+        if !self.projection.heard.contains_key(&attachment) {
+            events.push(tacit::timeline::Event::AttachmentHeard {
+                attachment: attachment.clone(),
+                upto: 0,
+                thoughts: vec![],
             });
-            if let Some(attachment) = &job.attachment {
-                events.push(tacit::timeline::Event::AttachmentLinked {
-                    attachment: attachment.clone(),
-                    thought_id,
-                });
+        }
+        let journaled = events.is_empty()
+            || self
+                .dispatch(tacit::timeline::Event::Transaction { events })
+                .is_ok();
+        if journaled {
+            self.listen(attachment);
+        }
+    }
+    /// How far a file has been heard, as the progress line says it.
+    fn heard_of(done: usize, words: usize) -> String {
+        format!("{} of {} words", counted(done), counted(words))
+    }
+    /// The files read but not heard to their end, oldest first.
+    fn unheard(&self) -> Vec<String> {
+        let projection = &self.projection;
+        let open = |id: &String| match (projection.readings.get(id), projection.heard.get(id)) {
+            (Some(text), Some(upto)) => *upto < text.len(),
+            _ => false,
+        };
+        let ids = projection.attachments.iter().map(|a| a.id.clone());
+        ids.filter(open).collect()
+    }
+    /// A file's text is in the journal: hear it, after whatever is being heard now.
+    fn listen(&mut self, attachment: String) {
+        let hearing = |feed: &Feed| feed.attachment == attachment;
+        if !self.feed.as_ref().is_some_and(hearing) && !self.feed_queue.contains(&attachment) {
+            self.feed_queue.push_back(attachment);
+        }
+        self.feed_step();
+    }
+    /// What a part of a file says, as it is sent to be heard: for a transcript the words of
+    /// each turn with who says them kept beside, and for other text the words as they stand.
+    fn part(
+        text: &str,
+        from: usize,
+        upto: usize,
+        turns: bool,
+    ) -> (String, Vec<(usize, Option<String>)>) {
+        let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !turns {
+            return (flat(&text[from..upto]), vec![]);
+        }
+        // A part that begins inside a turn goes on in the voice of the line it was cut from.
+        let line = text[..from].rfind('\n').map_or(0, |end| end + 1);
+        let going = (line < from).then(|| tacit::transcript::turn(&text[line..from]).0);
+        let (mut said, mut speakers) = (String::new(), vec![]);
+        for (index, line) in text[from..upto].split('\n').enumerate() {
+            let (speaker, words) = match going.filter(|_| index == 0) {
+                Some(speaker) => (speaker, line),
+                None => tacit::transcript::turn(line),
+            };
+            let words = flat(words);
+            if words.is_empty() {
+                continue;
             }
+            if !said.is_empty() {
+                said.push(' ');
+            }
+            speakers.push((said.len(), speaker.map(str::to_owned)));
+            said.push_str(&words);
+        }
+        (said, speakers)
+    }
+    /// Asks for the next part of the file being heard, or takes up the next file that waits.
+    /// With no listener to ask, each part lands as it stands.
+    fn feed_step(&mut self) {
+        while self.replay.is_none() && !self.read_only {
+            let Some(feed) = &self.feed else {
+                let Some(next) = self.feed_queue.pop_front() else {
+                    return;
+                };
+                let projection = &self.projection;
+                let file = projection.attachments.iter().find(|a| a.id == next);
+                let (Some(file), Some(text)) = (file, projection.readings.get(&next)) else {
+                    continue;
+                };
+                let upto = projection.heard.get(&next).copied().unwrap_or(0);
+                let count = |text: &str| text.split_whitespace().count();
+                self.feed = Some(Feed {
+                    name: file.name.clone(),
+                    done: count(&text[..upto.min(text.len())]),
+                    words: count(text),
+                    thoughts: 0,
+                    asked: None,
+                    tries: 0,
+                    attachment: next,
+                });
+                continue;
+            };
+            if feed.asked.is_some() {
+                return;
+            }
+            let attachment = feed.attachment.clone();
+            let projection = &self.projection;
+            let Some(text) = projection.readings.get(&attachment).cloned() else {
+                self.feed = None;
+                continue;
+            };
+            let from = projection.heard.get(&attachment).copied().unwrap_or(0);
+            if from >= text.len() {
+                let (name, thoughts) = (feed.name.clone(), feed.thoughts);
+                self.feed = None;
+                let came = match thoughts {
+                    1 => "1 thought".to_owned(),
+                    count => format!("{} thoughts", counted(count)),
+                };
+                // With no listener a part stands as it was read, and says what would cut it.
+                let needs = match self.feed_worker {
+                    Some(_) => "",
+                    None => " · separating ideas needs OpenRouter",
+                };
+                self.reading_status = format!("{name} heard to the end · {came}{needs}");
+                continue;
+            }
+            let files = &projection.attachments;
+            let turns = files
+                .iter()
+                .any(|a| a.id == attachment && a.kind == tacit::ingest::Kind::Transcript);
+            let upto = from + tacit::recording::part(&text[from..], turns);
+            let (said, speakers) = Self::part(&text, from, upto, turns);
+            if said.is_empty() {
+                // Nothing but space: stepped over, with nothing asked.
+                let heard = tacit::timeline::Event::AttachmentHeard {
+                    attachment,
+                    upto,
+                    thoughts: vec![],
+                };
+                if self.dispatch(heard).is_err() {
+                    self.feed = None;
+                    return;
+                }
+                continue;
+            }
+            let part = Part {
+                id: self.next_part,
+                upto,
+                text: said,
+                speakers,
+            };
+            self.next_part += 1;
+            let alone = part.turns();
+            if let Some(feed) = &mut self.feed {
+                feed.asked = Some(part);
+            }
+            if self.ask_part() {
+                self.progress();
+                return;
+            }
+            self.land(alone);
+        }
+    }
+    /// Sends the part that waits to the listener. `false` where there is none to ask.
+    fn ask_part(&self) -> bool {
+        let part = self.feed.as_ref().and_then(|feed| feed.asked.as_ref());
+        let (Some(part), Some(worker)) = (part, &self.feed_worker) else {
+            return false;
+        };
+        let mut context = self.projection.session.clone();
+        context.interpretation = None;
+        let request = tacit::recording::Request {
+            id: part.id,
+            text: part.text.clone(),
+            context,
+        };
+        worker.send.send(request).is_ok()
+    }
+    /// The line that says how far the file being heard has come.
+    fn progress(&mut self) {
+        let Some(feed) = &self.feed else {
+            return;
+        };
+        let heard = Self::heard_of(feed.done, feed.words);
+        // Past its limit the map takes no more, and the experts still read all of it.
+        self.reading_status = if tacit::agent::at_limit(&self.projection.session) {
+            format!(
+                "{} · {heard} · the map is full: the rest is heard and kept, not placed on it",
+                feed.name
+            )
+        } else {
+            format!("{} · {heard} heard", feed.name)
+        };
+    }
+    /// The listener's answer for a part: its thoughts land, or it is asked once more, or the
+    /// file stops there with what was heard kept.
+    fn receive_part(&mut self, response: tacit::recording::Response) {
+        let asked = self.feed.as_ref().and_then(|feed| feed.asked.as_ref());
+        let Some(part) = asked.filter(|part| part.id == response.id) else {
+            return;
+        };
+        let whole = |chunks: &[String]| !chunks.is_empty() && chunks.concat() == part.text;
+        let failure = match response.result {
+            Ok(chunks) if whole(&chunks) => {
+                self.land(chunks);
+                self.feed_step();
+                return;
+            }
+            Ok(_) => "The listener's answer could not be used".to_owned(),
+            Err(error) => error,
+        };
+        let tries = self.feed.as_mut().map_or(0, |feed| {
+            feed.tries += 1;
+            feed.tries
+        });
+        if tries > 1 || !self.ask_part() {
+            self.halt(&failure);
+        }
+    }
+    /// One part's thoughts, journaled in one step with how far the file has now been heard.
+    /// Each thought is its speaker's, where the file names who spoke.
+    fn land(&mut self, chunks: Vec<String>) {
+        let Some(feed) = &mut self.feed else {
+            return;
+        };
+        let Some(part) = feed.asked.take() else {
+            return;
+        };
+        let attachment = feed.attachment.clone();
+        let mut scratch = self.projection.session.clone();
+        let (mut events, mut ids, mut at) = (vec![], vec![], 0);
+        for chunk in &chunks {
+            let words = chunk.trim();
+            let starts = at + (chunk.len() - chunk.trim_start().len());
+            at += chunk.len();
+            if words.is_empty() {
+                continue;
+            }
+            let change = SessionEvent::spoken(&scratch, words, part.speaker(starts));
+            let Ok(next) = change.reduce(&scratch) else {
+                continue;
+            };
+            ids.push(scratch.next_id);
+            scratch = next;
+            events.push(tacit::timeline::Event::SessionChanged { change });
+        }
+        let linked = self.projection.attachment_links.contains_key(&attachment);
+        let first = ids.first().copied().filter(|_| !linked);
+        if let Some(thought_id) = first {
+            events.push(tacit::timeline::Event::AttachmentLinked {
+                attachment: attachment.clone(),
+                thought_id,
+            });
+        }
+        events.push(tacit::timeline::Event::AttachmentHeard {
+            attachment: attachment.clone(),
+            upto: part.upto,
+            thoughts: ids.clone(),
+        });
+        if !ids.is_empty() {
             self.checkpoint();
         }
         if self
             .dispatch(tacit::timeline::Event::Transaction { events })
             .is_err()
         {
+            self.feed = None;
             return;
         }
-        if !room {
-            self.file_notice = format!("The map is full · {} was read but not added", job.name);
-            return;
+        let text = self.projection.readings.get(&attachment);
+        let done = text.map_or(0, |text| text[..part.upto].split_whitespace().count());
+        if let Some(feed) = &mut self.feed {
+            (feed.done, feed.tries) = (done, 0);
+            feed.thoughts += ids.len();
         }
-        self.selected = Some(thought_id);
+        // The file's first thought is shown, as a file's one thought was.
+        if first.is_some() {
+            self.selected = first;
+        }
         self.save();
-        self.schedule_recording_split(thought_id, &reading.thought);
-        self.reading_status = if self.pending_recordings.contains(&thought_id) {
-            format!("{} read · separating ideas in context…", job.name)
-        } else {
-            format!(
-                "{} read as one thought · automatic splitting needs OpenRouter",
-                job.name
-            )
+        self.progress();
+    }
+    /// Stops hearing where it is: what was heard is kept, and the rest can be gone on with.
+    fn halt(&mut self, why: &str) {
+        let Some(feed) = self.feed.take() else {
+            return;
         };
+        self.feed_queue.clear();
+        let heard = Self::heard_of(feed.done, feed.words);
+        self.file_notice = format!("{} · {why} · heard {heard}", feed.name);
+        self.file_retry = None;
+        self.file_resume = true;
+        self.reading_status = format!("{} · {heard} heard", feed.name);
+    }
+    /// The user stops the file that is being heard.
+    fn stop_reading(&mut self) {
+        self.halt("stopped");
+    }
+    /// Goes on with every file that was not heard to its end, each from where it stopped.
+    fn resume_reading(&mut self) {
+        self.file_notice.clear();
+        self.file_resume = false;
+        for attachment in self.unheard() {
+            self.listen(attachment);
+        }
+    }
+    /// A session opened with a file not heard to its end says so, and offers to go on.
+    fn offer_unheard(&mut self) {
+        let unheard = self.unheard();
+        let Some(first) = unheard.first().filter(|_| self.feed.is_none()) else {
+            return;
+        };
+        let projection = &self.projection;
+        let name = projection.attachments.iter().find(|a| &a.id == first);
+        let name = name.map_or("A file", |a| a.name.as_str());
+        let count = |text: &str| text.split_whitespace().count();
+        let text = projection.readings.get(first).map_or("", |text| &**text);
+        let upto = projection.heard.get(first).copied().unwrap_or(0);
+        let heard = Self::heard_of(count(&text[..upto.min(text.len())]), count(text));
+        let more = match unheard.len() - 1 {
+            0 => String::new(),
+            more => format!(" · and {more} more"),
+        };
+        self.file_notice = format!("{name} was heard up to {heard}{more}");
+        self.file_retry = None;
+        self.file_resume = true;
     }
     fn receive_recording(&mut self, response: tacit::recording::Response) {
         if !self.pending_recordings.remove(&response.id) || self.read_only {
@@ -2405,6 +2745,7 @@ pub fn setup(s: &mut State, wake: rune::Waker) {
         return;
     }
     s.recover_transcripts();
+    s.offer_unheard();
     // Text, documents, audio and video are read on this machine, so files can be dropped
     // with no model at all. Images and long files then say that they need one.
     let files = |s: &mut State, config: Option<tacit::organizer::CloudConfig>| {
@@ -2434,6 +2775,10 @@ pub fn setup(s: &mut State, wake: rune::Waker) {
             let recording_wake = wake.clone();
             s.recording_worker = Some(tacit::recording::Worker::start(config.clone(), move || {
                 recording_wake()
+            }));
+            let feed_wake = wake.clone();
+            s.feed_worker = Some(tacit::recording::Worker::start(config.clone(), move || {
+                feed_wake()
             }));
             files(s, Some(config.clone()));
             let builder_wake = wake.clone();
@@ -2594,6 +2939,14 @@ fn poll_live(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         .and_then(|w| w.receive.try_recv().ok())
     {
         s.receive_recording(response);
+        changed = true;
+    }
+    while let Some(response) = s
+        .feed_worker
+        .as_ref()
+        .and_then(|w| w.receive.try_recv().ok())
+    {
+        s.receive_part(response);
         changed = true;
     }
     while let Some(response) = s.ingest.as_ref().and_then(|w| w.receive.try_recv().ok()) {
@@ -4624,7 +4977,7 @@ mod tests {
         assert_eq!(s.projection.attachments[0].asset, "aa.pdf");
         assert_eq!(
             s.reading_status,
-            "Quarterly plan.PDF read as one thought · automatic splitting needs OpenRouter"
+            "Quarterly plan.PDF heard to the end · 1 thought · separating ideas needs OpenRouter"
         );
         // The recording that could not be read says so, and offers nothing to read again:
         // without an archive there is no copy of it.
@@ -5060,8 +5413,83 @@ mod tests {
         let known = request.knowledge.expect("the turn is informed");
         assert!(known.get("one-owner").is_some());
     }
+    type Parts = std::sync::mpsc::Receiver<tacit::recording::Request>;
+    type Heard = std::sync::mpsc::Sender<tacit::recording::Response>;
+    /// A listener for dropped files, whose parts the test reads and answers by hand.
+    fn listener(s: &mut State) -> (Parts, Heard) {
+        let (send, parts) = std::sync::mpsc::channel();
+        let (heard, receive) = std::sync::mpsc::channel();
+        s.feed_worker = Some(tacit::recording::Worker { send, receive });
+        (parts, heard)
+    }
+    /// A file's words as the reader hands them over: kept, read, and now to be heard.
+    fn read_in(s: &mut State, name: &str, text: &str) -> String {
+        use tacit::ingest::{Kind, Reading};
+        let path = PathBuf::from(name);
+        let kind = Kind::of(&path).unwrap();
+        let asset = match s.journal.as_ref().map(|j| j.root.join("media")) {
+            Some(media) => {
+                let source = media.parent().unwrap().join(name);
+                std::fs::write(&source, text).unwrap();
+                let extension = tacit::ingest::extension(&path).unwrap();
+                tacit::timeline::store(&media, &source, &extension).unwrap()
+            }
+            None => format!("aa.{}", tacit::ingest::extension(&path).unwrap()),
+        };
+        let id = format!("attachment-{}", s.projection.attachments.len() + 1);
+        let attachment = tacit::timeline::Attachment {
+            id: id.clone(),
+            name: name.into(),
+            kind,
+            asset,
+        };
+        s.dispatch(tacit::timeline::Event::AttachmentSaved { attachment })
+            .unwrap();
+        let job = FileJob {
+            id: 0,
+            name: name.into(),
+            kind,
+            attachment: Some(id.clone()),
+            read: false,
+            note: String::new(),
+        };
+        let thought = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = text.to_owned();
+        s.capture_file(job, Reading { text, thought });
+        id
+    }
+    /// The listener's answer for a part: its words cut into these thoughts.
+    fn answer(s: &mut State, heard: &Heard, part: &tacit::recording::Request, cuts: &[&str]) {
+        let result = Ok(cuts.iter().map(|cut| cut.to_string()).collect());
+        let (id, text) = (part.id, part.text.clone());
+        let response = tacit::recording::Response { id, text, result };
+        heard.send(response).unwrap();
+        poll_live(s, 1.0, &mut Tx::default());
+    }
+    /// A part answered as one thought.
+    fn whole(s: &mut State, heard: &Heard, part: &tacit::recording::Request) {
+        let text = part.text.clone();
+        answer(s, heard, part, &[&text]);
+    }
+    /// How many parts of files the journal holds: each is one transaction, with how far the
+    /// file was heard in it.
+    fn landed(s: &State) -> usize {
+        use tacit::timeline::Event;
+        let heard = |event: &Event| matches!(event, Event::AttachmentHeard { .. });
+        let part = |event: &Event| match event {
+            Event::Transaction { events } => events.iter().any(heard),
+            _ => false,
+        };
+        let entries = s.journal.as_ref().unwrap().entries.iter();
+        entries.filter(|entry| part(&entry.event)).count()
+    }
+    /// A talk of this many sentences of ten words, each ending where a part may.
+    fn sentences(count: usize) -> String {
+        let said = |n| format!("Point {n} is that the importer ships early in March.");
+        (1..=count).map(said).collect::<Vec<_>>().join(" ")
+    }
     #[test]
-    fn a_dropped_file_is_kept_read_and_split_like_a_recording() {
+    fn a_dropped_file_is_kept_read_and_heard_by_the_listener() {
         use tacit::ingest::{Kind, Outcome, Reading, Response};
         use tacit::timeline::{Event, Journal};
         let dir = tempfile::tempdir().unwrap();
@@ -5070,9 +5498,7 @@ mod tests {
         s.journal = Some(Journal::open(&path, Session::default()).unwrap());
         let media = s.journal.as_ref().unwrap().root.join("media");
         let (requests, responses) = file_worker(&mut s);
-        let (send, splits) = std::sync::mpsc::channel();
-        let (split_results, receive) = std::sync::mpsc::channel();
-        s.recording_worker = Some(tacit::recording::Worker { send, receive });
+        let (parts, heard) = listener(&mut s);
         let source = dir.path().join("notes.md");
         std::fs::write(
             &source,
@@ -5133,98 +5559,339 @@ mod tests {
                 .unwrap();
         }
         poll_live(&mut s, 3.0, &mut Tx::default());
-        // Kept once, read, captured and linked.
+        // Kept once and read. Its words are with the listener, and nothing is a thought yet.
         assert_eq!(s.projection.attachments.len(), 1);
         assert_eq!(&*s.projection.readings["attachment-1"], words);
+        assert_eq!(s.projection.heard["attachment-1"], 0);
+        assert!(s.projection.session.thoughts.is_empty() && s.history.is_empty());
+        let part = parts.try_recv().unwrap();
+        assert_eq!(part.text, words);
+        assert!(s.pending_recordings.is_empty() && !s.can_switch_session());
+        assert_eq!(s.reading_status, "notes.md · 0 of 8 words heard");
+        let steps = landed(&s);
+        let cuts = [
+            "Hosting costs doubled. ",
+            "We could remove unused replicas.",
+        ];
+        answer(&mut s, &heard, &part, &cuts);
+        // The part's thoughts, the link and how far it was heard are one step of the journal.
+        assert_eq!(landed(&s), steps + 1);
+        let journal = s.journal.as_ref().unwrap();
+        let step = journal
+            .entries
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.event {
+                Event::Transaction { events } if events.len() > 2 => Some(events),
+                _ => None,
+            });
+        let kinds = |event: &Event| match event {
+            Event::SessionChanged { .. } => "thought",
+            Event::AttachmentLinked { .. } => "link",
+            Event::AttachmentHeard { .. } => "heard",
+            _ => "other",
+        };
+        let step: Vec<&str> = step.unwrap().iter().map(kinds).collect();
+        assert_eq!(step, ["thought", "thought", "link", "heard"]);
+        let thoughts = &s.projection.session.thoughts;
+        assert_eq!(thoughts.len(), 2);
+        assert_eq!(thoughts[0].text, "Hosting costs doubled.");
+        assert_eq!(thoughts[1].text, "We could remove unused replicas.");
         assert_eq!(s.projection.attachment_links["attachment-1"], 1);
-        assert_eq!(s.projection.session.thoughts[0].text, words);
-        assert_eq!(s.history.len(), 1);
-        // From here it is a recording: the listener separates it in the map's context.
-        let split = splits.try_recv().unwrap();
-        assert_eq!((split.id, split.text.as_str()), (1, words));
-        assert!(s.pending_recordings.contains(&1));
+        assert_eq!(s.projection.heard["attachment-1"], words.len());
         assert_eq!(
-            s.reading_status,
-            "notes.md read · separating ideas in context…"
+            (s.file_of(1), s.file_of(2)),
+            (Some("notes.md"), Some("notes.md"))
         );
-        split_results
-            .send(tacit::recording::Response {
-                id: 1,
-                text: words.into(),
-                result: Ok(vec![
-                    "Hosting costs doubled. ".into(),
-                    "We could remove unused replicas.".into(),
-                ]),
-            })
-            .unwrap();
-        poll_live(&mut s, 4.0, &mut Tx::default());
-        assert_eq!(s.projection.session.thoughts.len(), 2);
-        assert_eq!(
-            s.reading_status,
-            "notes.md → 2 thoughts · organizing in context"
-        );
-        assert!(s.can_switch_session());
-
-        // A long file's words reach the journal before it is told in brief, so a failure
-        // after that costs only the telling, and reading it again starts from those words.
-        let talk = dir.path().join("talk.mp3");
-        std::fs::write(&talk, "not really sound").unwrap();
-        s.drop_files(std::slice::from_ref(&talk));
-        let request = requests.try_recv().unwrap();
-        assert!(request.text.is_none());
-        let asset = tacit::timeline::store(&media, &talk, "mp3").unwrap();
-        for outcome in [
-            Outcome::Stored(asset),
-            Outcome::Text("Everything said in the talk.".into()),
-            Outcome::Read(Err(
-                "The file reader did not answer · talk.mp3 is kept".into()
-            )),
-        ] {
-            responses
-                .send(Response {
-                    job: request.job,
-                    outcome,
-                })
-                .unwrap();
-        }
-        poll_live(&mut s, 5.0, &mut Tx::default());
-        assert_eq!(
-            &*s.projection.readings["attachment-2"],
-            "Everything said in the talk."
-        );
-        assert_eq!(s.file_retry.as_deref(), Some("attachment-2"));
-        assert_eq!(s.projection.session.thoughts.len(), 2);
-        s.retry_file();
-        let again = requests.try_recv().unwrap();
-        assert_eq!(again.text.as_deref(), Some("Everything said in the talk."));
-        responses
-            .send(Response {
-                job: again.job,
-                outcome: Outcome::Read(Ok(Reading {
-                    text: "Everything said in the talk.".into(),
-                    thought: "The talk in brief.".into(),
-                })),
-            })
-            .unwrap();
-        poll_live(&mut s, 6.0, &mut Tx::default());
-        assert_eq!(s.projection.session.thoughts.len(), 3);
-        assert_eq!(s.projection.attachment_links["attachment-2"], 3);
-        // The journal holds the words once, not again with the capture.
+        assert_eq!((s.history.len(), s.selected), (1, Some(1)));
+        assert_eq!(s.reading_status, "notes.md heard to the end · 2 thoughts");
+        assert!(s.feed.is_none() && s.can_switch_session() && parts.try_recv().is_err());
+        // The journal holds the words of the file once, and the thoughts beside them.
         let events = s.journal.as_ref().unwrap().root.join("events.jsonl");
         let written = std::fs::read_to_string(events).unwrap();
-        assert_eq!(written.matches("Everything said in the talk.").count(), 1);
-        splits.try_recv().unwrap();
-        s.pending_recordings.clear();
+        assert_eq!(written.matches(words).count(), 1);
         // All of it replays from the journal alone.
         let replayed = Journal::read(&path).unwrap();
         assert_eq!(replayed.projection.session, s.projection.session);
         assert_eq!(replayed.projection.attachments, s.projection.attachments);
         assert_eq!(replayed.projection.readings, s.projection.readings);
+        assert_eq!(replayed.projection.heard, s.projection.heard);
+        assert_eq!(replayed.projection.heard_in, s.projection.heard_in);
 
         // A session that only replays takes no files.
         s.read_only = true;
         s.drop_files(std::slice::from_ref(&source));
         assert!(requests.try_recv().is_err() && s.reading.is_empty());
+    }
+    #[test]
+    fn a_long_text_lands_part_by_part_and_each_part_is_one_journaled_step() {
+        use tacit::timeline::Journal;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::empty();
+        rt.state.journal = Some(Journal::open(&path, Session::default()).unwrap());
+        let (parts, heard) = listener(&mut rt.state);
+        // Thirteen hundred words: more than two parts, and far past what was once told in brief.
+        let talk = sentences(130);
+        read_in(&mut rt.state, "talk.txt", &talk);
+        let first = parts.try_recv().unwrap();
+        let words = |text: &str| text.split_whitespace().count();
+        assert!(
+            (250..=500).contains(&words(&first.text)),
+            "{}",
+            words(&first.text)
+        );
+        assert!(first.text.ends_with('.') && parts.try_recv().is_err());
+        // Nothing is a thought until the first part is heard, and then its thoughts are.
+        assert!(rt.state.projection.session.thoughts.is_empty());
+        rt.frame(0.1);
+        assert!(rt.find("feed-progress").is_some() && rt.find("stop-reading").is_some());
+        let before = landed(&rt.state);
+        whole(&mut rt.state, &heard, &first);
+        assert_eq!(landed(&rt.state), before + 1);
+        assert_eq!(rt.state.projection.session.thoughts.len(), 1);
+        let done = words(&first.text);
+        let status = format!("talk.txt · {done} of 1,300 words heard");
+        assert_eq!(rt.state.reading_status, status);
+        // Each part goes on from where the last ended: every word is heard once, in order.
+        let mut said = vec![first.text.clone()];
+        while let Ok(part) = parts.try_recv() {
+            assert!(words(&part.text) <= 625);
+            said.push(part.text.clone());
+            let before = landed(&rt.state);
+            whole(&mut rt.state, &heard, &part);
+            assert_eq!(landed(&rt.state), before + 1);
+        }
+        assert!(said.len() >= 3, "{}", said.len());
+        assert_eq!(said.join(" "), talk);
+        let s = &rt.state;
+        assert_eq!(s.projection.session.thoughts.len(), said.len());
+        assert_eq!(s.projection.heard["attachment-1"], talk.len());
+        let ended = format!("talk.txt heard to the end · {} thoughts", said.len());
+        assert_eq!(s.reading_status, ended);
+        assert!(s.feed.is_none() && s.feed_queue.is_empty());
+        let replayed = Journal::read(&path).unwrap();
+        assert_eq!(replayed.projection.session, rt.state.projection.session);
+        assert_eq!(replayed.projection.heard, rt.state.projection.heard);
+    }
+    #[test]
+    fn stopping_and_going_on_resumes_where_it_stopped_and_hears_nothing_twice() {
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::empty();
+        let (parts, heard) = listener(&mut rt.state);
+        let talk = sentences(130);
+        read_in(&mut rt.state, "talk.txt", &talk);
+        let first = parts.try_recv().unwrap();
+        whole(&mut rt.state, &heard, &first);
+        let second = parts.try_recv().unwrap();
+        rt.frame(0.1);
+        click(&mut rt, "stop-reading");
+        let s = &mut rt.state;
+        assert!(s.feed.is_none() && s.file_resume && s.can_switch_session());
+        let done = first.text.split_whitespace().count();
+        let notice = format!("talk.txt · stopped · heard {done} of 1,300 words");
+        assert_eq!(s.file_notice, notice);
+        // The answer that was on its way when it stopped is nobody's.
+        whole(&mut rt.state, &heard, &second);
+        assert_eq!(rt.state.projection.session.thoughts.len(), 1);
+        assert!(parts.try_recv().is_err());
+        rt.frame(0.2);
+        assert!(rt.find("feed-progress").is_none());
+        click(&mut rt, "resume-file");
+        assert!(rt.state.file_notice.is_empty() && !rt.state.file_resume);
+        // It goes on with the part it stopped before, and so to the end.
+        let again = parts.try_recv().unwrap();
+        assert_eq!(again.text, second.text);
+        assert_ne!(again.id, second.id);
+        let mut said = vec![first.text.clone()];
+        let mut next = Some(again);
+        while let Some(part) = next {
+            said.push(part.text.clone());
+            whole(&mut rt.state, &heard, &part);
+            next = parts.try_recv().ok();
+        }
+        assert_eq!(said.join(" "), talk);
+        assert_eq!(rt.state.projection.session.thoughts.len(), said.len());
+        assert!(rt.state.unheard().is_empty());
+    }
+    #[test]
+    fn a_reopened_session_with_a_half_heard_file_offers_to_go_on() {
+        use tacit::timeline::Journal;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let talk = sentences(130);
+        let first = {
+            let mut s = State::empty();
+            s.journal = Some(Journal::open(&path, Session::default()).unwrap());
+            let (parts, heard) = listener(&mut s);
+            read_in(&mut s, "talk.txt", &talk);
+            let first = parts.try_recv().unwrap();
+            whole(&mut s, &heard, &first);
+            // The app closes with the second part asked for and not yet heard.
+            assert!(parts.try_recv().is_ok());
+            first.text
+        };
+        let mut s = State::empty();
+        let journal = Journal::open(&path, Session::default()).unwrap();
+        s.projection = journal.projection.clone();
+        s.journal = Some(journal);
+        let (parts, heard) = listener(&mut s);
+        assert_eq!(s.unheard(), ["attachment-1"]);
+        s.offer_unheard();
+        let done = first.split_whitespace().count();
+        let notice = format!("talk.txt was heard up to {done} of 1,300 words");
+        assert_eq!(s.file_notice, notice);
+        assert!(s.file_resume && s.feed.is_none() && parts.try_recv().is_err());
+        s.resume_reading();
+        let mut said = vec![first];
+        while let Ok(part) = parts.try_recv() {
+            said.push(part.text.clone());
+            whole(&mut s, &heard, &part);
+        }
+        assert_eq!(said.join(" "), talk);
+        assert_eq!(s.projection.session.thoughts.len(), said.len());
+        // A file heard to its end is not offered again.
+        s.offer_unheard();
+        assert!(s.unheard().is_empty() && !s.file_resume);
+    }
+    #[test]
+    fn a_failed_part_keeps_what_was_heard() {
+        let mut s = State::empty();
+        let (parts, heard) = listener(&mut s);
+        let talk = sentences(130);
+        read_in(&mut s, "talk.txt", &talk);
+        let first = parts.try_recv().unwrap();
+        whole(&mut s, &heard, &first);
+        let second = parts.try_recv().unwrap();
+        let fail = |s: &mut State, part: &tacit::recording::Request, result| {
+            let (id, text) = (part.id, part.text.clone());
+            let response = tacit::recording::Response { id, text, result };
+            heard.send(response).unwrap();
+            poll_live(s, 1.0, &mut Tx::default());
+        };
+        // A part that fails is asked for once more, and an answer that loses words is no answer.
+        fail(
+            &mut s,
+            &second,
+            Err("Thought splitting did not answer".into()),
+        );
+        let again = parts.try_recv().unwrap();
+        assert_eq!(again.text, second.text);
+        assert!(s.feed.is_some() && s.file_notice.is_empty());
+        fail(&mut s, &again, Ok(vec!["Only some of it.".into()]));
+        let done = first.text.split_whitespace().count();
+        let said = "talk.txt · The listener's answer could not be used";
+        let notice = format!("{said} · heard {done} of 1,300 words");
+        assert_eq!(s.file_notice, notice);
+        assert!(s.feed.is_none() && s.file_resume && parts.try_recv().is_err());
+        // What was heard stands, and the rest waits to be gone on with.
+        assert_eq!(s.projection.session.thoughts.len(), 1);
+        assert_eq!(s.projection.heard["attachment-1"], first.text.len() + 1);
+        s.resume_reading();
+        assert_eq!(parts.try_recv().unwrap().text, second.text);
+    }
+    #[test]
+    fn a_dropped_transcripts_thoughts_carry_their_speakers_and_no_name_in_their_words() {
+        let turns = concat!(
+            "Alex Morgan: We pilot on Monday. Priya owns the access review.\n",
+            "Priya Shah: It is done by Wednesday.\n",
+            "Welcome back, everyone."
+        );
+        let mut s = State::empty();
+        let (parts, heard) = listener(&mut s);
+        read_in(&mut s, "standup.vtt", turns);
+        let part = parts.try_recv().unwrap();
+        // The listener hears the words, and who said them is kept beside.
+        let said = "We pilot on Monday. Priya owns the access review. It is done by Wednesday. Welcome back, everyone.";
+        assert_eq!(part.text, said);
+        let cuts = [
+            "We pilot on Monday. ",
+            "Priya owns the access review. ",
+            "It is done by Wednesday. ",
+            "Welcome back, everyone.",
+        ];
+        answer(&mut s, &heard, &part, &cuts);
+        let voices = |s: &State| -> Vec<(Option<String>, String)> {
+            let thoughts = s.projection.session.thoughts.iter();
+            thoughts
+                .map(|t| (t.speaker.clone(), t.text.clone()))
+                .collect()
+        };
+        let by = |name: &str, text: &str| (Some(name.to_owned()), text.to_owned());
+        assert_eq!(
+            voices(&s),
+            [
+                by("Alex Morgan", "We pilot on Monday."),
+                by("Alex Morgan", "Priya owns the access review."),
+                by("Priya Shah", "It is done by Wednesday."),
+                (None, "Welcome back, everyone.".to_owned()),
+            ]
+        );
+        assert_eq!(
+            s.reading_status,
+            "standup.vtt heard to the end · 4 thoughts"
+        );
+        // With no listener there is a thought to a turn, each its speaker's.
+        let mut alone = State::empty();
+        read_in(&mut alone, "standup.vtt", turns);
+        assert_eq!(
+            voices(&alone),
+            [
+                by(
+                    "Alex Morgan",
+                    "We pilot on Monday. Priya owns the access review."
+                ),
+                by("Priya Shah", "It is done by Wednesday."),
+                (None, "Welcome back, everyone.".to_owned()),
+            ]
+        );
+        let ended = "standup.vtt heard to the end · 3 thoughts · separating ideas needs OpenRouter";
+        assert_eq!(alone.reading_status, ended);
+        // A turn too long for one part goes on in the same voice after the cut.
+        let long = format!("Alex Morgan: {}\nPriya Shah: Agreed.", sentences(70));
+        let mut s = State::empty();
+        read_in(&mut s, "long.vtt", &long);
+        let heard = voices(&s);
+        assert!(heard.len() >= 3, "{}", heard.len());
+        let (last, before) = heard.split_last().unwrap();
+        assert_eq!(*last, by("Priya Shah", "Agreed."));
+        let alex = Some("Alex Morgan".to_owned());
+        assert!(before.iter().all(|(speaker, _)| *speaker == alex));
+        assert!(before.iter().all(|(_, text)| !text.contains("Alex Morgan")));
+        let said: Vec<&str> = before.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(said.join(" "), sentences(70));
+    }
+    #[test]
+    fn reading_goes_on_when_the_map_is_at_its_limit() {
+        let mut s = State::empty();
+        let mut full = Session::default();
+        for n in 0..=tacit::agent::MAX_THOUGHTS {
+            full.add(&format!("Thought {n}."));
+        }
+        assert!(tacit::agent::at_limit(&full));
+        s.projection.session = full;
+        let (requests, _responses) = file_worker(&mut s);
+        let (parts, heard) = listener(&mut s);
+        // A full map refuses no file: what it says is still heard, for the experts to read.
+        s.drop_files(&[PathBuf::from("/nowhere/more.txt")]);
+        assert!(requests.try_recv().is_ok() && s.file_notice.is_empty());
+        let before = s.projection.session.thoughts.len();
+        let talk = sentences(130);
+        read_in(&mut s, "talk.txt", &talk);
+        let mut asked = 0;
+        while let Ok(part) = parts.try_recv() {
+            asked += 1;
+            whole(&mut s, &heard, &part);
+            if !s.unheard().is_empty() {
+                let full = "the map is full: the rest is heard and kept, not placed on it";
+                assert!(s.reading_status.ends_with(full), "{}", s.reading_status);
+            }
+        }
+        assert!(asked >= 3 && s.unheard().is_empty() && s.feed.is_none());
+        assert_eq!(s.projection.session.thoughts.len(), before + asked);
+        let read = tacit::expert::said(&s.projection.session);
+        assert_eq!(read.len(), before + asked);
     }
     type Asks = std::sync::mpsc::Receiver<tacit::expert::worker::Request>;
     type Tells = std::sync::mpsc::Sender<tacit::expert::worker::Response>;

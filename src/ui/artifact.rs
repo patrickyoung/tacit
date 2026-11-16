@@ -853,8 +853,9 @@ pub(super) fn switcher(s: &State) -> Option<El> {
 struct Page<'a> {
     expert: &'a Expert,
     artifact: &'a Artifact,
-    /// What was said and still stands, by the number it was said under.
-    said: BTreeMap<u64, &'a str>,
+    /// What was said and still stands, by the number it was said under, with who said it
+    /// before the words where that is known.
+    said: BTreeMap<u64, std::borrow::Cow<'a, str>>,
     /// Where the words of removed thoughts are still kept.
     projection: &'a Projection,
     /// The user's notes, for naming the ones the artifact follows.
@@ -1934,7 +1935,7 @@ fn sheet(s: &State, expert: &'static Expert) -> El {
     let page = Page {
         expert,
         artifact,
-        said: expert::said(&s.projection.session),
+        said: expert::voiced(&s.projection.session),
         projection: &s.projection,
         library: s.library.as_deref(),
         picked: s.desk.picked.as_deref(),

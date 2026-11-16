@@ -2,7 +2,7 @@
 
 Status: written 2026-11-15. Built since: V1 and V2 (live voice, the old organiser and
 its view, the session video and the mural are gone), the WebVTT half of P1, K1, R1, R2,
-part of R3, D1 and X1 (OKRs). Nothing else here is built.
+R3, D1, X1 (OKRs), X2 (PR/FAQ), X3 (the risk register, table and outline), P2 and P3. Nothing else here is built.
 
 It is written so that the building can be given to a smaller model, or to a developer who
 has not read the rest. Each package says what changes, where, what must not, and the test
@@ -222,24 +222,15 @@ say "too few" and "too many" apart writes two rules. `Wants::One` stays, and rea
 Tests: one for each variant that it finds what it should and passes what it should, and
 one for each refusal, on the model of `a_rule_is_held_to_kinds_that_could_meet_it`.
 
-### R3. Checks that a rule can now say — Built in part; the rest needs a decision
+### R3. Checks that a rule can now say — Built
 
-Built: two checks of the process designer are rules (`unreached`, `one_way`). The rest
-were tried and taken back. Rules are found before a function's checks, so a check that
-becomes a rule moves ahead of the checks that stay code, and the order of findings is
-held by tests and is what the expert reads in its brief. Only a check that already came
-first could move. To move the others (`no_role`, `thin_stage`, `unweighed`, `several`,
-`thin_phase`): change the order those tests expect, then one run of `expert_eval` to see
-that builds are as good. That is a few cents and the user's call.
-
-In `planner.rs`, `process.rs`, `decision.rs`, `writer.rs` and `increment.rs`, each
-hand-written check whose whole meaning is one of the wants above becomes a rule with the
-same strain, the same words and the same advice. A check that compares two nodes, reads a
-date or reads a layout stays a function. Where every check of an expert became a rule, its
-`checks` function goes.
-
-Done when: every test in `tests/expert.rs` passes **with no edit to any test**. Report,
-for each expert, how many checks became rules and how many stayed.
+Seven checks are rules: `unreached`, `one_way`, `no_role` and `thin_stage` of the process
+designer, `unweighed` and `several` of the decision analyst, `thin_phase` of the planner.
+Rules are found before a function's checks, so these now come ahead of the checks that
+stay code; three tests that hold the order of findings were changed to the new order, and
+one build each of the plan, the process and the decision on their evals met every check
+(2026-11-15, under three cents). What stays code compares nodes, follows links round, or
+needs two things at once. The writer, the increment planner and the roadmapper keep theirs.
 
 ### D1. The demo with the definition — Built
 
@@ -313,7 +304,26 @@ should show in a lane.
 188 lines, its demo, two lines in `src/expert.rs`, a line in the pinned list and four
 tests; no other expert's file and nothing in `src/ui`. It had to read `src/expert.rs` for
 the four points above, which are now written here, and it flagged one picture that read
-badly, which was a binding and was mended. No eval of it has been run.
+badly, which was a binding and was mended. Measured with `examples/okrs_eval.rs`: two of
+two builds met every check.
+
+**X2 was given to the smallest model the same way, and it did not finish.** It wrote the
+definition, the demo, the tests and the documents in the house style, then stopped three
+times at the first long build without writing the rules or running a check. The rules
+were written by hand afterwards and its tests passed against them. So: a mid-sized model
+adds a definition-only expert from these documents; the smallest writes the parts and
+does not carry the build and the checks through alone. No eval of the PR/FAQ has been run.
+
+**X3 is built the same way** (2026-11-15), the table and the outline: one file of 174
+lines, its demo, two lines in `src/expert.rs`, a line in the pinned list and three tests;
+no other expert's file and nothing in `src/ui`. Its id is `risk-manager`, not `risks`: an
+id is read as the expert's name (`Expert::who`, "The risk manager's review"), and `risks`
+drew as "The risks's review". The artifact is `risks`. No eval has been run.
+
+An expert's `id` is what the app calls it: "The {id} is working", "THE {ID}'S REVIEW".
+So an id names who does the work (`risk-manager`, `goal-setter`, `press-officer`) and the
+artifact names what is made (`risks`, `okrs`, `prfaq`). The ids in `design/next-experts.md`
+are artifact names; choose a role for the id.
 
 The method text of each is written last and is the part that needs care: say what the
 expert listens for, the steps in order, and what it asks. Keep to what
@@ -540,7 +550,16 @@ Built: `transcript::vtt` and `written`, `Kind::Transcript` for `.vtt`, checked a
 transcript the user saved from Teams. **The Word form is written here from memory of what
 Teams saves and is not built: it waits for a real export to check against.**
 
-### P2. A thought knows who said it — Recipe, then Measured
+### P2. A thought knows who said it — Built; its eval not yet run
+
+Built as below, with these differences. The speaker stands inside the quoted words of a
+brief (`#14: "Jane Doe: We ship on the ninth."`), so that no brief function changed its
+arguments and every existing test of a brief passes unedited: `expert::voiced` gives what
+`expert::said` gives with the name before the words, and is `said` to the byte where
+nobody is named. The map agent's briefs do the same through `Thought::voiced`. A capture
+with a speaker is `SessionEvent::spoken`; no journaled event changed shape. The name is
+shown with a selected thought and in an artifact's sources. The measured part (one run of
+`expert_eval` and `agent_eval`, then a talk with speakers named) has not been run.
 
 `model::Thought` gains `speaker: Option<String>`, skipped when there is none. It is set
 where a thought is captured from a transcript, and a thought cut from another keeps its
@@ -553,7 +572,24 @@ with the talks as they are (no speaker: the briefs must be byte for byte as befo
 a test holds), then the increment eval's talk with speakers named, where "we are at a
 four" should now be taken for the team of whoever said it.
 
-### P3. Long text heard a part at a time — Design, small
+### P3. Long text heard a part at a time — Built
+
+Built as below (`State::feed_step`, `land`, `halt` in `src/ui.rs`; `recording::part`;
+`transcript::turn`), with the open points settled by the user: the map's limit of 400
+stays and reading goes on past it, with the header saying the rest is kept and not
+placed; small talk is not dropped. Differences from what is written below:
+
+- `AttachmentHeard` also carries `thoughts`, the thoughts the part became (skipped when
+  empty), so that every thought of a long file knows its file (`Projection::heard_in`).
+  `upto: 0` is journaled with the reading, and says the file has begun.
+- The listener for files is a second `recording::Worker`, so that a part is never taken
+  for a typed thought, which still lands whole and is then cut.
+- With no listener a part lands as it was read: one thought, or for a transcript one
+  thought to a turn.
+- `ingest::Outcome::Text` and the `heard` callback are gone with the telling in brief.
+  The cap of about 400,000 bytes on a text that is read at all stays.
+- Speakers are read back from the kept text (`Speaker: words`); a turn nobody is named
+  for is kept with a bare `: ` before it where it would otherwise read as somebody's.
 
 Today (`ui.rs`, `capture_file`, `schedule_recording_split`; `recording::sift`): the whole
 text becomes one thought, which is then cut up, and nothing shows until all of it is.

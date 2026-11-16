@@ -132,9 +132,12 @@ impl SessionEvent {
                 next.thoughts[index].text = chunks[0].trim().into();
                 next.thoughts[index].role = classify(&chunks[0]);
                 next.thoughts[index].category = None;
+                // What is cut from a thought was said by whoever said it.
+                let speaker = next.thoughts[index].speaker.clone();
                 for (offset, chunk) in chunks.iter().enumerate().skip(1) {
                     next.add(chunk);
-                    let thought = next.thoughts.pop().unwrap();
+                    let mut thought = next.thoughts.pop().unwrap();
+                    thought.speaker = speaker.clone();
                     next.thoughts.insert(index + offset, thought);
                 }
                 next.interpretation = None;
@@ -180,11 +183,17 @@ impl SessionEvent {
         Ok(next)
     }
     pub fn capture(session: &Session, text: &str) -> Self {
+        Self::spoken(session, text, None)
+    }
+    /// A capture of words that somebody is named as saying, as a transcript names them.
+    pub fn spoken(session: &Session, text: &str, speaker: Option<&str>) -> Self {
+        let speaker = speaker.map(str::trim).filter(|speaker| !speaker.is_empty());
         Self::Captured {
             thought: Thought {
                 evidence: vec![],
                 concept: None,
                 kept: false,
+                speaker: speaker.map(Into::into),
                 id: session.next_id,
                 text: text.trim().into(),
                 role: classify(text.trim()),

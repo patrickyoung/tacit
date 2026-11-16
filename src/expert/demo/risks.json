@@ -1,0 +1,25 @@
+{
+  "title": "What could sink the launch",
+  "talk": [
+    ["Say it is March and the launch has failed. What sank it?", "Why the launch failed"],
+    ["The app store could reject us. That is quite likely the first time, and it would stop the launch dead.", "App store rejection"],
+    ["Sam owns that. He submits a test build by the first of December to cut the odds.", "Sam submits a test build"],
+    ["We would see it coming if the review takes more than a week.", "Review takes a week"],
+    ["Support could drown in launch week. Fairly likely, and bad if it happens. Priya has it.", "Support overwhelmed"],
+    ["We would borrow two people from sales for that week.", "Borrow from sales"],
+    ["The courier might raise prices. Unlikely, and we could live with it, so we accept it.", "Courier raises prices"]
+  ],
+  "ops": [
+    {"op": "title", "title": "What could sink the launch"},
+    {"op": "add", "id": "app-review", "kind": "risk", "label": "The app store rejects the app", "body": "It would stop the launch dead.", "attrs": {"likelihood": "high", "impact": "high", "owner": "Sam", "response": "reduce"}, "cites": [14, 15, 16]},
+    {"op": "add", "id": "slow-review", "kind": "sign", "parent": "app-review", "label": "Review takes more than a week", "cites": [17]},
+    {"op": "add", "id": "test-build", "kind": "action", "parent": "app-review", "label": "Submit a test build", "attrs": {"owner": "Sam", "due": "2026-12-01"}, "cites": [16]},
+    {"op": "add", "id": "support", "kind": "risk", "label": "Support is swamped in launch week", "attrs": {"likelihood": "medium", "impact": "high", "owner": "Priya", "response": "reduce"}, "cites": [18]},
+    {"op": "add", "id": "borrow", "kind": "action", "parent": "support", "label": "Borrow two people from sales for launch week", "cites": [19]},
+    {"op": "add", "id": "courier", "kind": "risk", "label": "The courier raises prices", "attrs": {"likelihood": "low", "impact": "low", "response": "accept"}, "cites": [20]},
+    {"op": "ask", "id": "borrow-who", "about": ["borrow"], "text": "Who arranges the two people from sales?", "cites": [19]},
+    {"op": "ask", "id": "courier-who", "about": ["courier"], "text": "Who keeps an eye on the courier's prices?", "cites": [20]}
+  ],
+  "note": "Set out three risks with how likely and how bad each is, who owns it and the response, a sign to watch for and two actions, and asked who owns the rest.",
+  "spent": "1 model call and 3240 tokens, $0.0073"
+}
