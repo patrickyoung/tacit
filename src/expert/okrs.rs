@@ -3,6 +3,7 @@
 //! apart under the key result it serves. A definition only: the loop that runs it is
 //! `super::turn`, and the views that draw it are written once for each family.
 use super::{Attr, Demo, Expert, Family, Kind, LinkKind, Reads, Rule, View, Wants};
+use crate::artifact;
 
 const OWNER: Attr = Attr {
     name: "owner",
@@ -73,6 +74,15 @@ const VIEWS: &[View] = &[
         family: Family::Table {
             rows: RESULTS,
             columns: &["from", "to", "owner", "confidence"],
+        },
+    },
+    View {
+        name: "Tree",
+        // Each box is led to by the one it sits under: an objective, its key results, the
+        // work under each.
+        family: Family::Graph {
+            boxes: &["objective", "key_result", "initiative"],
+            arrows: artifact::PARENT,
         },
     },
 ];

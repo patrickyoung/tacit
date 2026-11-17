@@ -116,6 +116,15 @@ pub struct Job<'a> {
     /// it beside its own work (`brief::alongside`), so that the artifacts agree.
     pub others: &'a [Arc<Artifact>],
 }
+/// What a turn is shown beside its own work: the map first, read as an artifact, where it holds
+/// a branch, then what the other experts made. A map with no branch adds nothing, so the brief
+/// of a session that has none is what it was before the map was read.
+fn beside(job: &Job) -> Vec<Arc<Artifact>> {
+    let map = super::map::read(job.session);
+    let branched = map.nodes.iter().any(|node| node.kind == "branch");
+    let map = branched.then(|| Arc::new(map));
+    map.into_iter().chain(job.others.iter().cloned()).collect()
+}
 impl<'a> Job<'a> {
     /// The knowledge base its turns are shown: the user's, when it holds a note.
     fn library(&self) -> Option<&'a Library> {
@@ -393,7 +402,7 @@ fn direct(
         later: 0,
         instruction: Some(instruction),
         knowledge: &knowledge(job, current, &[], &recent),
-        alongside: &brief::alongside(expert, job.others),
+        alongside: &brief::alongside(expert, &beside(job)),
         review: &[],
     };
     let brief = brief::write(expert, current, &[], job.calendar, &reading);
@@ -467,7 +476,7 @@ pub fn build(
         // Nothing new was said, and something is wanting: one turn that reads nothing.
         parts.push(&[]);
     }
-    let alongside = brief::alongside(expert, job.others);
+    let alongside = brief::alongside(expert, &beside(job));
     let (total, mut read) = (parts.len(), 0);
     for (index, part) in parts.into_iter().enumerate() {
         report(Progress::Doing(match (part.is_empty(), total) {

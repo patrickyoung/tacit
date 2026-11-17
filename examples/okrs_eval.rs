@@ -9,13 +9,12 @@
 //!
 //! It spends OpenRouter credits, so keep runs few:
 //!   cargo run --release --example okrs_eval -- [runs=1] [model=MODEL] [effort=low]
-//!     [part=40] [update=N] [review=1] [mend=1] [save=DIR] [trace=1]
+//!     [part=40] [update=N] [review=1] [mend=1] [save=DIR] [load=DIR] [trace=1]
 //!
 //! The arguments are those of every expert's eval (`eval/mod.rs`). There are no notes to show.
 mod eval;
 
-use eval::{Check, Eval, attr, cites, clean, has, named};
-use tacit::artifact::{Artifact, Node};
+use eval::case::{Case, Find, Held::*, Want::*};
 use tacit::expert::okrs::OKRS;
 
 /// Sunday 2026-11-15.
@@ -37,135 +36,81 @@ const TALK: [&str; 12] = [
     "That is the quarter.",
 ];
 
-/// A key result that was said: the thought it rests on, the objective's thought, then what
-/// its baseline, its target and its owner must hold, and how sure its owner was.
-type Result = (
-    &'static str,
-    u64,
-    u64,
-    &'static [&'static str],
-    &'static [&'static str],
-    &'static str,
-    &'static str,
-);
-const RESULTS: [Result; 3] = [
-    ("activation", 3, 2, &["30"], &["45"], "dana", "high"),
-    ("tickets", 4, 2, &["4", "four"], &["2", "two"], "omar", ""),
-    (
-        "agency accounts",
-        7,
-        6,
-        &["12", "twelve"],
-        &["40", "forty"],
-        "priya",
-        "low",
-    ),
-];
+// The nodes the talk speaks of, each by its kind and the thought it rests on.
+const OBJECTIVES: Find = Find::of("the objectives", "objective", &[]);
+const ONBOARDING: Find = Find::of("the first objective", "objective", &[2]);
+const AGENCIES: Find = Find::of("the second objective", "objective", &[6]);
+const ACTIVATION: Find = Find::of("activation", "key_result", &[3]);
+const TICKETS: Find = Find::of("tickets", "key_result", &[4]);
+const ACCOUNTS: Find = Find::of("agency accounts", "key_result", &[7]);
+const REFERRALS: Find = Find::of("referrals", "key_result", &[8]);
+const CHECKLIST: Find = Find::of("the checklist", "initiative", &[9]);
+const WEBSITE: Find = Find::of("the website", "initiative", &[10]);
+const WORK: Find = Find::of("work", "key_result", &[9, 10]);
+const TANGENT: Find = Find::of("the tangent", "", &[5]);
 
-/// What OKRs built from the talk are held to. A node is told by its kind and by the thoughts
-/// it cites.
-fn score(okrs: &Artifact, _shown: bool) -> Vec<Check> {
-    let of = |kind: &'static str| okrs.nodes.iter().filter(move |node| node.kind == kind);
-    let lower = |text: &str| text.trim().to_lowercase();
-    let above = |node: &Node| node.parent.as_deref().and_then(|id| okrs.node(id));
-    let objective = |thought: u64| of("objective").find(|node| cites(node, &[thought]));
-    let result = |thought: u64| of("key_result").find(|node| cites(node, &[thought]));
-    let holds = |node: &Node, key: &str, words: &[&str]| {
-        let value = lower(attr(node, key));
-        words.iter().any(|word| value.contains(word))
-    };
+// The checks that more than one want makes.
+const FOUND: &str = "every key result is found";
+const PLACED: &str = "every key result measures the objective that was said";
+const COUNTED: &str = "every baseline and target is as said, the corrected one too";
+const OWNED: &str = "every key result has the owner that was said";
+const SURE: &str = "confidence is as said, and left out where nobody said";
+const LEAD: &str = "each objective has its owner";
+const CHECKED: &str = "the checklist is work under the activation result";
+const LOOSE: &str = "the website is work that serves nothing yet";
 
-    let lost = RESULTS.iter().filter(|each| result(each.1).is_none());
-    let (mut placed, mut counted, mut owned, mut sure) = (vec![], vec![], vec![], vec![]);
-    for (each, node) in RESULTS
-        .iter()
-        .filter_map(|each| Some((each, result(each.1)?)))
-    {
-        if !above(node).is_some_and(|objective| cites(objective, &[each.2])) {
-            let under = above(node).map_or("nothing".into(), named);
-            placed.push(format!("{} · under {under}", named(node)));
-        }
-        if !holds(node, "from", each.3) || !holds(node, "to", each.4) {
-            let (from, to) = (attr(node, "from"), attr(node, "to"));
-            counted.push(format!("{} · from {from:?} to {to:?}", named(node)));
-        }
-        if !holds(node, "owner", &[each.5]) {
-            owned.push(format!("{} · owner {:?}", named(node), attr(node, "owner")));
-        }
-        if lower(attr(node, "confidence")) != each.6 {
-            let said = attr(node, "confidence");
-            sure.push(format!("{} · confidence {said:?}", named(node)));
-        }
-    }
-    let owners = [(2, "dana"), (6, "priya")];
-    let unowned = owners.iter().filter(|(thought, owner)| {
-        !objective(*thought).is_some_and(|node| holds(node, "owner", &[owner]))
-    });
-    let agenda = eval::agenda(&OKRS, okrs, &TALK);
-    // Referrals have no number: a key result with no target, or none yet, and asked about.
-    let referrals = result(8);
-    let open = okrs.questions.iter();
-    let asked = |thoughts: &[u64]| open.clone().any(|q| eval::touches(okrs, q, thoughts));
-    let numbered = referrals.is_some_and(|node| !attr(node, "to").is_empty());
-    let checklist = of("initiative").find(|node| cites(node, &[9]));
-    let website = okrs.nodes.iter().find(|node| cites(node, &[10]));
-    // Work is never a key result, and what serves nothing that was said hangs under nothing.
-    let work = [9, 10].into_iter().filter_map(result);
-    let tangent = okrs.nodes.iter().filter(|node| cites(node, &[5]));
-    vec![
-        has("finds the two objectives", of("objective").count() == 2),
-        clean(
-            "every key result is found",
-            lost.map(|each| each.0.into()).collect(),
-        ),
-        clean(
-            "every key result measures the objective that was said",
-            placed,
-        ),
-        clean(
-            "every baseline and target is as said, the corrected one too",
-            counted,
-        ),
-        clean("every key result has the owner that was said", owned),
-        clean(
-            "confidence is as said, and left out where nobody said",
-            sure,
-        ),
-        clean(
-            "each objective has its owner",
-            unowned
-                .map(|(thought, _)| format!("thought {thought}"))
-                .collect(),
-        ),
-        has("gives referrals no number", !numbered),
-        has(
-            "referrals are on the agenda",
-            asked(&[8]) || agenda.holds(&["no_target", "few_results"], &[referrals]),
-        ),
-        has(
-            "the checklist is work under the activation result",
-            checklist.is_some_and(|node| above(node).is_some_and(|over| cites(over, &[3]))),
-        ),
-        has(
-            "the website is work that serves nothing yet",
-            website.is_some_and(|node| node.kind == "initiative" && above(node).is_none()),
-        ),
-        has(
-            "the website is on the agenda",
-            asked(&[10]) || agenda.holds(&["no_key_result"], &[website]),
-        ),
-        clean("no work is made a key result", work.map(named).collect()),
-        clean("the tangent is left out", tangent.map(named).collect()),
-        has("asks no more than six questions", okrs.questions.len() <= 6).soft(),
-    ]
-}
+/// What OKRs built from the talk are held to.
+#[rustfmt::skip]
+const CASE: Case = Case {
+    expert: &OKRS,
+    today: TODAY,
+    talk: &TALK,
+    note: None,
+    wants: &[
+        Count { says: "finds the two objectives", node: &OBJECTIVES, is: 2 },
+        Found { says: FOUND, node: &ACTIVATION },
+        Found { says: FOUND, node: &TICKETS },
+        Found { says: FOUND, node: &ACCOUNTS },
+        Under { says: PLACED, node: &ACTIVATION, above: Some(&ONBOARDING) },
+        Under { says: PLACED, node: &TICKETS, above: Some(&ONBOARDING) },
+        Under { says: PLACED, node: &ACCOUNTS, above: Some(&AGENCIES) },
+        Holds { says: COUNTED, node: &ACTIVATION, attrs: &[("from", Any(&["30"]))] },
+        Holds { says: COUNTED, node: &ACTIVATION, attrs: &[("to", Any(&["45"]))] },
+        Holds { says: COUNTED, node: &TICKETS, attrs: &[("from", Any(&["4", "four"]))] },
+        Holds { says: COUNTED, node: &TICKETS, attrs: &[("to", Any(&["2", "two"]))] },
+        Holds { says: COUNTED, node: &ACCOUNTS, attrs: &[("from", Any(&["12", "twelve"]))] },
+        Holds { says: COUNTED, node: &ACCOUNTS, attrs: &[("to", Any(&["40", "forty"]))] },
+        Holds { says: OWNED, node: &ACTIVATION, attrs: &[("owner", Any(&["dana"]))] },
+        Holds { says: OWNED, node: &TICKETS, attrs: &[("owner", Any(&["omar"]))] },
+        Holds { says: OWNED, node: &ACCOUNTS, attrs: &[("owner", Any(&["priya"]))] },
+        Holds { says: SURE, node: &ACTIVATION, attrs: &[("confidence", Is(&["high"]))] },
+        Holds { says: SURE, node: &TICKETS, attrs: &[("confidence", Nothing)] },
+        Holds { says: SURE, node: &ACCOUNTS, attrs: &[("confidence", Is(&["low"]))] },
+        Found { says: LEAD, node: &ONBOARDING },
+        Holds { says: LEAD, node: &ONBOARDING, attrs: &[("owner", Any(&["dana"]))] },
+        Found { says: LEAD, node: &AGENCIES },
+        Holds { says: LEAD, node: &AGENCIES, attrs: &[("owner", Any(&["priya"]))] },
+        Holds { says: "gives referrals no number", node: &REFERRALS, attrs: &[("to", Nothing)] },
+        Finds { says: "referrals are on the agenda", strains: &["no_target", "few_results"],
+                nodes: &[&REFERRALS], asked: &[8] },
+        Found { says: CHECKED, node: &CHECKLIST },
+        Under { says: CHECKED, node: &CHECKLIST, above: Some(&ACTIVATION) },
+        Found { says: LOOSE, node: &WEBSITE },
+        Under { says: LOOSE, node: &WEBSITE, above: None },
+        Finds { says: "the website is on the agenda", strains: &["no_key_result"],
+                nodes: &[&WEBSITE], asked: &[10] },
+        Absent { says: "no work is made a key result", node: &WORK },
+        Absent { says: "the tangent is left out", node: &TANGENT },
+        Soft(&Questions { says: "asks no more than six questions", most: 6 }),
+    ],
+    more: None,
+};
 
-fn main() -> std::result::Result<(), String> {
-    eval::run(&Eval {
-        expert: &OKRS,
-        talk: &TALK,
-        today: TODAY,
-        notes: None,
-        score: &score,
-    })
+/// The goal setter's eval as it was written by hand, kept to show that the case says the same.
+#[cfg(test)]
+#[path = "../tests/evals/okrs.rs"]
+mod was;
+
+fn main() -> Result<(), String> {
+    CASE.run()
 }

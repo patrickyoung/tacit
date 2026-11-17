@@ -1,0 +1,115 @@
+{
+  "expert": "goal-setter",
+  "title": "Next Quarter Team OKRs",
+  "nodes": [
+    {
+      "id": "self-service-onboarding",
+      "kind": "objective",
+      "label": "New customers get going without our help",
+      "attrs": {
+        "owner": "Dana"
+      },
+      "cites": [
+        2
+      ]
+    },
+    {
+      "id": "first-week-activation",
+      "kind": "key_result",
+      "label": "Activation in the first week",
+      "attrs": {
+        "confidence": "high",
+        "from": "30 percent",
+        "owner": "Dana",
+        "to": "45 percent"
+      },
+      "parent": "self-service-onboarding",
+      "cites": [
+        3,
+        11
+      ]
+    },
+    {
+      "id": "support-tickets-per-account",
+      "kind": "key_result",
+      "label": "Support tickets per new account",
+      "attrs": {
+        "from": "4 tickets per new account",
+        "owner": "Omar",
+        "to": "2 tickets per new account"
+      },
+      "parent": "self-service-onboarding",
+      "cites": [
+        4
+      ]
+    },
+    {
+      "id": "agency-default-choice",
+      "kind": "objective",
+      "label": "Become the default choice for agencies",
+      "attrs": {
+        "owner": "Priya"
+      },
+      "cites": [
+        6
+      ]
+    },
+    {
+      "id": "agency-accounts",
+      "kind": "key_result",
+      "label": "Agency accounts",
+      "attrs": {
+        "confidence": "low",
+        "from": "12 agency accounts",
+        "owner": "Priya",
+        "to": "40 agency accounts"
+      },
+      "parent": "agency-default-choice",
+      "cites": [
+        7
+      ]
+    },
+    {
+      "id": "rebuild-setup-checklist",
+      "kind": "initiative",
+      "label": "Rebuild the setup checklist",
+      "parent": "first-week-activation",
+      "cites": [
+        9
+      ]
+    },
+    {
+      "id": "redo-website",
+      "kind": "initiative",
+      "label": "Redo the website",
+      "cites": [
+        10
+      ]
+    }
+  ],
+  "links": [],
+  "questions": [
+    {
+      "id": "agency-choice-measures",
+      "about": [
+        "agency-default-choice"
+      ],
+      "text": "What are the baseline, target and owner for agency referrals as a second measure of becoming agencies’ default choice?",
+      "cites": [
+        6,
+        8
+      ]
+    },
+    {
+      "id": "website-result",
+      "about": [
+        "redo-website"
+      ],
+      "text": "Which key result is the website redo meant to move?",
+      "cites": [
+        10
+      ]
+    }
+  ],
+  "seen": 13
+}

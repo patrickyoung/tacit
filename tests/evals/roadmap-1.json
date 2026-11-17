@@ -1,0 +1,302 @@
+{
+  "expert": "roadmapper",
+  "title": "Courier App Roadmap",
+  "nodes": [
+    {
+      "id": "now",
+      "kind": "horizon",
+      "label": "Now",
+      "cites": [
+        1
+      ]
+    },
+    {
+      "id": "next",
+      "kind": "horizon",
+      "label": "Next",
+      "cites": [
+        1
+      ]
+    },
+    {
+      "id": "later",
+      "kind": "horizon",
+      "label": "Later",
+      "cites": [
+        1
+      ]
+    },
+    {
+      "id": "more-drops",
+      "kind": "outcome",
+      "label": "Couriers finish more drops per shift",
+      "attrs": {
+        "measure": "Drops per shift: eighteen today, twenty-four target"
+      },
+      "cites": [
+        2
+      ]
+    },
+    {
+      "id": "order-stops",
+      "kind": "capability",
+      "label": "See stops in the best order",
+      "attrs": {
+        "confidence": "high",
+        "serves": "couriers"
+      },
+      "parent": "more-drops",
+      "cites": [
+        3
+      ]
+    },
+    {
+      "id": "replan-route",
+      "kind": "capability",
+      "label": "Re-plan a route when a drop is cancelled",
+      "attrs": {
+        "confidence": "medium",
+        "serves": "couriers"
+      },
+      "parent": "more-drops",
+      "cites": [
+        4
+      ]
+    },
+    {
+      "id": "fewer-location-calls",
+      "kind": "outcome",
+      "label": "Dispatchers stop phoning couriers to ask where they are",
+      "attrs": {
+        "measure": "Calls per dispatcher per day: from thirty down to five"
+      },
+      "cites": [
+        6
+      ]
+    },
+    {
+      "id": "live-map",
+      "kind": "capability",
+      "label": "See every courier on a live map",
+      "attrs": {
+        "confidence": "high",
+        "serves": "dispatchers"
+      },
+      "parent": "fewer-location-calls",
+      "cites": [
+        7
+      ]
+    },
+    {
+      "id": "fewer-customer-calls",
+      "kind": "outcome",
+      "label": "Customers stop calling dispatchers about their parcels",
+      "cites": [
+        9
+      ]
+    },
+    {
+      "id": "follow-parcel",
+      "kind": "capability",
+      "label": "Follow a parcel from a link",
+      "attrs": {
+        "serves": "customers"
+      },
+      "parent": "fewer-customer-calls",
+      "cites": [
+        9
+      ]
+    },
+    {
+      "id": "fewer-failed-deliveries",
+      "kind": "outcome",
+      "label": "Fewer deliveries fail",
+      "cites": [
+        10
+      ]
+    },
+    {
+      "id": "door-photo",
+      "kind": "capability",
+      "label": "Take a photo at the door as proof",
+      "attrs": {
+        "serves": "couriers"
+      },
+      "parent": "fewer-failed-deliveries",
+      "cites": [
+        11,
+        12
+      ]
+    },
+    {
+      "id": "delivery-windows",
+      "kind": "capability",
+      "label": "Pick a delivery window",
+      "attrs": {
+        "serves": "customers"
+      },
+      "parent": "fewer-failed-deliveries",
+      "cites": [
+        13
+      ]
+    },
+    {
+      "id": "missed-window-warning",
+      "kind": "capability",
+      "label": "Get warned when about to miss a delivery window",
+      "attrs": {
+        "serves": "couriers"
+      },
+      "parent": "fewer-failed-deliveries",
+      "cites": [
+        14
+      ]
+    },
+    {
+      "id": "export-drops",
+      "kind": "capability",
+      "label": "Export the day's drops to a spreadsheet",
+      "attrs": {
+        "serves": "dispatchers"
+      },
+      "cites": [
+        15
+      ]
+    },
+    {
+      "id": "swap-shifts",
+      "kind": "capability",
+      "label": "Possibly swap shifts in the app",
+      "attrs": {
+        "confidence": "low",
+        "serves": "couriers"
+      },
+      "cites": [
+        16
+      ]
+    },
+    {
+      "id": "own-maps",
+      "kind": "exclusion",
+      "label": "Do not build our own maps",
+      "attrs": {
+        "why": "Maps are not our business; keep the map provider."
+      },
+      "cites": [
+        17
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": "order-stops",
+      "to": "now",
+      "kind": "planned_for"
+    },
+    {
+      "from": "replan-route",
+      "to": "next",
+      "kind": "planned_for"
+    },
+    {
+      "from": "replan-route",
+      "to": "order-stops",
+      "kind": "depends_on"
+    },
+    {
+      "from": "live-map",
+      "to": "now",
+      "kind": "planned_for"
+    },
+    {
+      "from": "follow-parcel",
+      "to": "next",
+      "kind": "planned_for"
+    },
+    {
+      "from": "follow-parcel",
+      "to": "live-map",
+      "kind": "depends_on"
+    },
+    {
+      "from": "door-photo",
+      "to": "next",
+      "kind": "planned_for"
+    },
+    {
+      "from": "delivery-windows",
+      "to": "later",
+      "kind": "planned_for"
+    },
+    {
+      "from": "missed-window-warning",
+      "to": "next",
+      "kind": "planned_for"
+    },
+    {
+      "from": "missed-window-warning",
+      "to": "delivery-windows",
+      "kind": "depends_on"
+    },
+    {
+      "from": "swap-shifts",
+      "to": "later",
+      "kind": "planned_for"
+    }
+  ],
+  "questions": [
+    {
+      "id": "measure-customer-calls",
+      "about": [
+        "fewer-customer-calls"
+      ],
+      "text": "How will we measure whether customers stop calling dispatchers about their parcels?",
+      "cites": [
+        9
+      ]
+    },
+    {
+      "id": "measure-failed-deliveries",
+      "about": [
+        "fewer-failed-deliveries"
+      ],
+      "text": "How will we measure fewer failed deliveries?",
+      "cites": [
+        10
+      ]
+    },
+    {
+      "id": "export-outcome-and-timing",
+      "about": [
+        "export-drops"
+      ],
+      "text": "What outcome does the drops export serve, and which horizon is it wanted in?",
+      "cites": [
+        15
+      ]
+    },
+    {
+      "id": "swap-outcome",
+      "about": [
+        "swap-shifts"
+      ],
+      "text": "What outcome would courier shift swapping serve?",
+      "cites": [
+        16
+      ]
+    },
+    {
+      "id": "window-dependency-timing",
+      "about": [
+        "missed-window-warning",
+        "delivery-windows"
+      ],
+      "text": "Should missed-window warnings move later, or should delivery windows move earlier, given the dependency?",
+      "cites": [
+        13,
+        14
+      ]
+    }
+  ],
+  "seen": 18
+}

@@ -1296,6 +1296,13 @@ fn navigation(s: &State) -> El {
             kit::icon_button(Icon::Fit, "Fit map", "zoom-fit", State::fit_map)
                 .help("Show every idea · Command/Ctrl *"),
         )
+        .child(el().w(1.0).h(16.0).mx(4.0).fill(LINE))
+        .child(
+            // The map read as an artifact is saved as every artifact is (`artifact`).
+            kit::icon_button(Icon::Save, "Save the map", "export-map", |_| {})
+                .on_press_tx(State::choose_map_file)
+                .help("Saves the map as Markdown, or its thoughts as CSV for a file named .csv"),
+        )
 }
 
 fn status(s: &State) -> El {

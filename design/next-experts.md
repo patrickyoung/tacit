@@ -108,8 +108,14 @@ The roadmapper took six touch points. Since the demo moved in with the definitio
 3. `tests/expert.rs`: its id and artifact name in the pinned list, on purpose, and a test
    for each rule and check.
 4. An eval. `examples/expert_eval.rs` serves an expert the shared meetings hold something
-   for (a line for it in `needs`). Otherwise an eval of its own on the model of
-   `examples/roadmap_eval.rs`: a talk, a note, and what is expected.
+   for (a line for it in `needs`). Otherwise an eval of its own, which is data (E1): a
+   `Case` with the talk, a note where it has one, and a table of `Want`s, on the model of
+   `examples/okrs_eval.rs` (116 lines) or `examples/roadmap_eval.rs` (207). Each node the
+   talk speaks of is told once as a `Find` (its kind and the thoughts it cites), and each
+   want names the check it is part of; the wants that share a name make one check. Where
+   a check cannot be said as wants, `more` takes a function for it, and that is a want
+   missing: say so. `load=DIR` scores what `save=DIR` wrote without asking a model, so a
+   table can be put right against a saved build for nothing.
 5. A section in `README.md` and a line in `design/artifacts.md`.
 
 What comes with no code: its card and thumbnail on the Make page, its tab, every view of a
@@ -133,9 +139,12 @@ bindings and not families.
 - **The demo with the definition.** Built. A demo is a talk, edits and a note: data. It
   is kept with the expert's file, the old touch point 3 is gone and `MADE` is made from
   `ALL`.
-- **An eval's troubles as data.** `eval::agenda` now answers "is this trouble on the
-  agenda" for any expert. Next, a talk that says which thought plants which trouble, so an
-  eval of its own is a talk and a table.
+- **An eval as a talk and a table.** Built (E1 in `design/one-engine.md`): the OKRs and
+  the roadmap evals are tables with no code, and say what the code said on every saved
+  and spoiled build. Next, the wants the older evals need before they convert: a value
+  held only where it was said (owners, days, roles, tools), a node of one of two kinds, a
+  node under another at any depth, a question on a thought or in words that ask who or
+  when, and a count with a range.
 - **Rules for what is still code** (piece 1). Four experts keep no check function today,
   and each check a rule can say takes one more off the list.
 - **A definition read from a file.** Once an expert is rules alone it holds no code. With

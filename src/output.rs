@@ -10,8 +10,8 @@
 //! The app draws what these return (`ui::artifact`). The exports follow the families:
 //! Markdown prints what reads as a page (the tree, a board, lanes, a document), CSV prints a
 //! table, and what is placed by rows (a timeline, a graph, a matrix).
-use crate::artifact::{Artifact, Link, Node};
-use crate::expert::{Cell, Expert, Family, View, count, day};
+use crate::artifact::{Artifact, Link, Node, PARENT};
+use crate::expert::{Axis, Cell, Expert, Family, Grid, View, count, day};
 use crate::knowledge::Library;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -364,17 +364,21 @@ pub struct Flow<'a> {
 /// the lowest box that leads to it, so every arrow runs down, but for the one that closes a
 /// loop. Within a rank, a box stands under what leads to it. Of those that tie for a place,
 /// one at the end of an arrow back stands last, on the side that arrow runs round.
+///
+/// Where the link is [`PARENT`], it draws a tree: each box is led to by the nearest box above
+/// the one it sits under, and the artifact needs no link at all.
 pub fn graph<'a>(artifact: &'a Artifact, kinds: &'a [&'a str], link: &'a str) -> Graph<'a> {
     let nodes = listed(artifact, kinds);
     let at: BTreeMap<&str, usize> = nodes.iter().map(|node| node.id.as_str()).zip(0..).collect();
     let (mut edges, mut loose) = (vec![], vec![]);
-    for link in artifact.links.iter().filter(|each| each.kind == link) {
-        let node = |id: &String| at.get(id.as_str()).copied();
-        match (node(&link.from), node(&link.to)) {
-            (Some(from), Some(to)) => edges.push((from, to, link)),
+    for (from, to, label, link) in leads(artifact, kinds, link) {
+        let node = |id: &str| at.get(id).copied();
+        match (node(from), node(to), link) {
+            (Some(from), Some(to), _) => edges.push((from, to, label)),
             // A link between two nodes that are no boxes here is not this view's to show.
-            (None, None) => {}
-            _ => loose.push(link),
+            (None, None, _) => {}
+            (_, _, Some(link)) => loose.push(link),
+            (_, _, None) => {}
         }
     }
     let count = nodes.len();
@@ -478,10 +482,10 @@ pub fn graph<'a>(artifact: &'a Artifact, kinds: &'a [&'a str], link: &'a str) ->
         });
     }
     let flows = edges.iter().zip(through).zip(back);
-    let arrows = flows.map(|(((from, to, link), through), back)| Flow {
+    let arrows = flows.map(|(((from, to, label), through), back)| Flow {
         from: number[*from],
         to: number[*to],
-        label: link.label.as_str(),
+        label,
         through,
         back,
     });
@@ -495,24 +499,47 @@ pub fn graph<'a>(artifact: &'a Artifact, kinds: &'a [&'a str], link: &'a str) ->
         loose,
     }
 }
+/// Where a graph's arrows may run: from a node, to a node, what it says of itself, and the link
+/// it is, where it is one. A tree's run from the nearest node of its kinds above the one each
+/// sits under, and are no links.
+type Lead<'a> = (&'a str, &'a str, &'a str, Option<&'a Link>);
+fn leads<'a>(artifact: &'a Artifact, kinds: &[&str], link: &str) -> Vec<Lead<'a>> {
+    if link != PARENT {
+        let links = artifact.links.iter().filter(|each| each.kind == link);
+        let lead = |link: &'a Link| (&*link.from, &*link.to, &*link.label, Some(link));
+        return links.map(lead).collect();
+    }
+    let boxed = |node: &&Node| kinds.contains(&node.kind.as_str());
+    // However deep it sits, a node has no more nodes above it than the artifact holds.
+    let above = |node: &'a Node| {
+        let up = std::iter::successors(under(artifact, node), |at| under(artifact, at));
+        up.take(artifact.nodes.len()).find(boxed)
+    };
+    let tree = listed(artifact, kinds).into_iter();
+    let tree = tree.filter_map(|node| Some((&*above(node)?.id, &*node.id, "", None)));
+    tree.collect()
+}
 impl Graph<'_> {
-    /// What heads each column where the graph is printed.
+    /// What heads each column where the graph is printed. A tree's last says what each holds.
     pub fn heads(&self) -> Vec<String> {
         let mut heads = naming(self.kinds);
-        heads.push(titled(self.link));
+        match self.link {
+            PARENT => heads.push("Holds".into()),
+            link => heads.push(titled(link)),
+        }
         heads
     }
     /// Every node of its kinds as it is printed, joined or not: what each leads to, and at a
     /// fork the answer that leads there.
     pub fn lines(&self, artifact: &Artifact) -> Vec<Vec<String>> {
+        let all = leads(artifact, self.kinds, self.link);
         let line = |node: &Node| {
-            let links = artifact.links.iter();
-            let linked = links.filter(|link| link.kind == self.link && link.from == node.id);
-            let leads = |link: &Link| {
-                let to = artifact.node(&link.to).map_or(&link.to, |to| &to.label);
-                match link.label.is_empty() {
-                    true => to.clone(),
-                    false => format!("{to} ({})", link.label),
+            let linked = all.iter().filter(|(from, ..)| *from == node.id);
+            let leads = |(_, to, label, _): &Lead| {
+                let to = artifact.node(to).map_or(*to, |to| &to.label);
+                match label.is_empty() {
+                    true => to.to_owned(),
+                    false => format!("{to} ({label})"),
                 }
             };
             let linked: Vec<String> = linked.map(leads).collect();
@@ -669,29 +696,61 @@ pub fn lanes<'a>(artifact: &'a Artifact, heads: &[&str], cards: &[&str]) -> Lane
     }
 }
 
-/// A matrix: a row for each node of some kinds, a column for each node of others, and cards
-/// where a row and a column meet, with the links of one kind between the cards as threads.
+/// A matrix: a line across for each row and a line down for each column, as its grid finds
+/// them, and cards where a row and a column meet, with the links of one kind between the cards
+/// as threads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Matrix<'a> {
-    /// The kinds its rows, its columns and its cards are of.
-    pub kinds: [&'a [&'a str]; 3],
-    /// The kind of link that puts a card in a column, and the kind drawn as a thread.
-    pub places: &'a str,
-    pub link: &'a str,
-    pub columns: Vec<&'a Node>,
-    /// The cards under no row first, where there are any, then a row to a node.
+    /// What it is bound to: how a card finds its row and its column, and the kinds of cards.
+    pub grid: &'a Grid,
+    pub columns: Vec<Head<'a>>,
+    /// Where the grid names kinds to head runs of columns, and the columns are nodes: each
+    /// run's head, the nearest node above its columns of those kinds, or none, and how many
+    /// columns in a row it spans. Empty otherwise.
+    pub groups: Vec<(Option<&'a Node>, usize)>,
+    /// The cards in no row first, where there are any, then a band to a row.
     pub rows: Vec<Band<'a>>,
-    /// The cards no link puts in a column, in reading order.
+    /// The cards in no column, in reading order.
     pub loose: Vec<&'a Node>,
     /// The links it draws: both ends are in a column.
     pub threads: Vec<Thread<'a>>,
     /// The links of a card that it cannot draw, because an end is in no column.
     pub slack: Vec<&'a Link>,
 }
+/// What heads a line of a matrix: a node, or a word: the kind of a card, or a value one
+/// attribute may hold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Head<'a> {
+    Node(&'a Node),
+    Word(&'a str),
+}
+impl<'a> Head<'a> {
+    /// The node it is, where it is one.
+    pub fn node(self) -> Option<&'a Node> {
+        match self {
+            Self::Node(node) => Some(node),
+            Self::Word(_) => None,
+        }
+    }
+    /// What it is called: a node by its name, a word as a reader meets it.
+    pub fn name(self) -> String {
+        match self {
+            Self::Node(node) => node.label.clone(),
+            Self::Word(word) => titled(word),
+        }
+    }
+    /// What tells it from the others of its side: a node's id, or the word.
+    pub fn id(self) -> &'a str {
+        match self {
+            Self::Node(node) => &node.id,
+            Self::Word(word) => word,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Band<'a> {
-    /// The node the row is of. The row of the cards that sit under none has no head.
-    pub head: Option<&'a Node>,
+    /// What the row is of. The row of the cards in no row has no head.
+    pub head: Option<Head<'a>>,
     /// Its cards in each column, in reading order.
     pub cells: Vec<Vec<&'a Node>>,
 }
@@ -715,30 +774,67 @@ pub struct Thread<'a> {
     /// The card that waits lies in a column before the one it waits for.
     pub early: bool,
 }
-/// A card lies in the row of the nearest node above it that is a row, and in the column a link
-/// leads it to: the last such column, where several do. A thread points the way the columns
-/// run, from what is waited for to what waits.
-pub fn matrix<'a>(
+/// The lines of one side of a matrix, in order: the nodes of some kinds in reading order, the
+/// kinds of its cards as the grid names them, or the words an attribute of its cards may hold.
+fn lines<'a>(
+    expert: &Expert,
     artifact: &'a Artifact,
-    kinds: [&'a [&'a str]; 3],
-    places: &'a str,
-    link: &'a str,
-) -> Matrix<'a> {
-    let [rows, columns, cards] = kinds;
-    let columns = listed(artifact, columns);
-    let cards = listed(artifact, cards);
-    let column = |card: &Node| {
-        let led = artifact.links.iter();
-        let led = led.filter(|each| each.kind == places && each.from == card.id);
-        let at = led.filter_map(|each| columns.iter().position(|column| column.id == each.to));
-        at.max()
-    };
-    let row = |card: &Node| {
-        let head = |node: &Node| rows.contains(&node.kind.as_str());
-        above(artifact, card, head).map(|(_, row)| row.id.as_str())
-    };
-    let band = |head: Option<&'a Node>| {
-        let own = |card: &&&Node| row(card) == head.map(|head| head.id.as_str());
+    axis: &'a Axis,
+    grid: &'a Grid,
+) -> Vec<Head<'a>> {
+    match axis {
+        Axis::Above(kinds) | Axis::Led { to: kinds, .. } => listed(artifact, kinds)
+            .into_iter()
+            .map(Head::Node)
+            .collect(),
+        Axis::Kind => grid.cards.iter().map(|kind| Head::Word(kind)).collect(),
+        Axis::Holds { attr, down } => {
+            // The cards' kinds hold it alike, as the definition's check makes sure.
+            let held = grid
+                .cards
+                .iter()
+                .filter_map(|card| expert.kind(card)?.attr(attr));
+            let words = held
+                .map(|attr| attr.reads.words())
+                .next()
+                .unwrap_or_default();
+            let words = words.iter().map(|word| Head::Word(word));
+            match down {
+                true => words.rev().collect(),
+                false => words.collect(),
+            }
+        }
+    }
+}
+/// The line of a side that a card lies in, where it lies in one.
+fn line(artifact: &Artifact, axis: &Axis, lines: &[Head], card: &Node) -> Option<usize> {
+    let at = |id: &str| lines.iter().position(|line| line.id() == id);
+    match axis {
+        Axis::Above(kinds) => {
+            let head = |node: &Node| kinds.contains(&node.kind.as_str());
+            above(artifact, card, head).and_then(|(_, over)| at(&over.id))
+        }
+        Axis::Led { by, .. } => {
+            let led = artifact.links.iter();
+            let led = led.filter(|each| each.kind == *by && each.from == card.id);
+            led.filter_map(|each| at(&each.to)).max()
+        }
+        Axis::Kind => at(&card.kind),
+        Axis::Holds { attr, .. } => at(card.attrs.get(*attr)?),
+    }
+}
+/// A card lies in the row and the column its grid finds for it: by the nearest node above it
+/// of some kinds, by the last node of some kinds a link leads it to, by its kind, or by what
+/// one of its attributes holds. A thread points the way the columns run, from what is waited
+/// for to what waits.
+pub fn matrix<'a>(expert: &Expert, artifact: &'a Artifact, grid: &'a Grid) -> Matrix<'a> {
+    let columns = lines(expert, artifact, &grid.columns, grid);
+    let rows = lines(expert, artifact, &grid.rows, grid);
+    let cards = listed(artifact, grid.cards);
+    let column = |card: &Node| line(artifact, &grid.columns, &columns, card);
+    let row = |card: &Node| line(artifact, &grid.rows, &rows, card);
+    let band = |head: Option<usize>| {
+        let own = |card: &&&Node| row(card) == head;
         let cell = |at: usize| {
             let held = cards.iter().filter(own);
             held.filter(|card| column(card) == Some(at))
@@ -746,17 +842,20 @@ pub fn matrix<'a>(
                 .collect()
         };
         Band {
-            head,
+            head: head.map(|at| rows[at]),
             cells: (0..columns.len()).map(cell).collect(),
         }
     };
     let headless = band(None);
     let free = headless.cells.iter().any(|cell| !cell.is_empty());
-    let headed = listed(artifact, rows)
-        .into_iter()
-        .map(|head| band(Some(head)));
+    let headed = (0..rows.len()).map(|at| band(Some(at)));
     let (mut threads, mut slack) = (vec![], vec![]);
-    for each in artifact.links.iter().filter(|each| each.kind == link) {
+    let link = grid.arrows.unwrap_or_default();
+    for each in artifact
+        .links
+        .iter()
+        .filter(|each| grid.arrows.is_some() && each.kind == link)
+    {
         let card = |id: &String| cards.iter().copied().find(|card| card.id == *id);
         let (waits, waited) = (card(&each.from), card(&each.to));
         // A link between two nodes that are no cards here is not this view's to show.
@@ -775,10 +874,26 @@ pub fn matrix<'a>(
             _ => slack.push(each),
         }
     }
+    // A run of columns in a row that sit under the same node of the kinds that head them.
+    let mut groups: Vec<(Option<&Node>, usize)> = vec![];
+    let kinds = grid.groups;
+    for column in columns.iter().filter(|_| !kinds.is_empty()) {
+        let Head::Node(node) = column else {
+            groups.clear();
+            break;
+        };
+        let head = |node: &Node| kinds.contains(&node.kind.as_str());
+        let over = above(artifact, node, head).map(|(_, over)| over);
+        match groups.last_mut() {
+            Some((last, long)) if last.map(|last| &last.id) == over.map(|over| &over.id) => {
+                *long += 1;
+            }
+            _ => groups.push((over, 1)),
+        }
+    }
     Matrix {
-        kinds,
-        places,
-        link,
+        grid,
+        groups,
         rows: free.then_some(headless).into_iter().chain(headed).collect(),
         loose: cards
             .iter()
@@ -793,50 +908,122 @@ pub fn matrix<'a>(
 impl Matrix<'_> {
     /// What heads each column where the matrix is printed.
     pub fn heads(&self) -> Vec<String> {
-        let [rows, columns, cards] = self.kinds;
-        let one = |kinds: &[&str], many: &str| match kinds {
+        let one = |axis: &Axis, many: &str| match axis.names() {
             [only] => titled(only),
             _ => many.to_owned(),
         };
-        let mut heads = match cards {
+        let mut heads = match self.grid.cards {
             [only] => vec![titled(only)],
             _ => vec!["Kind".into(), "Item".into()],
         };
-        heads.extend([one(rows, "Row"), one(columns, "Column"), titled(self.link)]);
+        heads.extend([
+            one(&self.grid.rows, "Row"),
+            one(&self.grid.columns, "Column"),
+        ]);
+        heads.extend(self.grid.arrows.map(titled));
         heads
     }
     /// Its cards as they are printed, a row at a time and placed or not: the row and the
     /// column each lies in, and what it is linked to.
     pub fn lines(&self, artifact: &Artifact) -> Vec<Vec<String>> {
-        let line = |head: Option<&Node>, column: Option<&Node>, card: &Node| {
-            let name = |node: Option<&Node>| node.map_or(String::new(), |node| node.label.clone());
-            let links = artifact.links.iter();
-            let linked = links.filter(|link| link.kind == self.link && link.from == card.id);
-            let linked: Vec<&str> = linked
-                .map(|link| artifact.node(&link.to).map_or(&link.to, |to| &to.label))
-                .map(String::as_str)
-                .collect();
-            let mut line = match self.kinds[2] {
+        let line = |head: Option<Head>, column: Option<Head>, card: &Node| {
+            let name = |head: Option<Head>| head.map_or(String::new(), Head::name);
+            let mut line = match self.grid.cards {
                 [_] => vec![card.label.clone()],
                 _ => vec![titled(&card.kind), card.label.clone()],
             };
-            line.extend([name(head), name(column), linked.join("; ")]);
+            line.extend([name(head), name(column)]);
+            if let Some(arrows) = self.grid.arrows {
+                let links = artifact.links.iter();
+                let linked = links.filter(|link| link.kind == arrows && link.from == card.id);
+                let linked: Vec<&str> = linked
+                    .map(|link| artifact.node(&link.to).map_or(&link.to, |to| &to.label))
+                    .map(String::as_str)
+                    .collect();
+                line.push(linked.join("; "));
+            }
             line
         };
         let mut lines = vec![];
         for band in &self.rows {
             for (column, cell) in self.columns.iter().zip(&band.cells) {
-                let placed = cell.iter().map(|card| line(band.head, Some(column), card));
+                let placed = cell.iter().map(|card| line(band.head, Some(*column), card));
                 lines.extend(placed);
             }
         }
-        let rows = self.kinds[0];
-        let head = |node: &Node| rows.contains(&node.kind.as_str());
+        // A card in no column is printed with the row it lies in: every row has a band.
+        let heads: Vec<Head> = self.rows.iter().filter_map(|band| band.head).collect();
         for card in &self.loose {
-            let row = above(artifact, card, head).map(|(_, row)| row);
-            lines.push(line(row, None, card));
+            let row = crate::output::line(artifact, &self.grid.rows, &heads, card);
+            lines.push(line(row.map(|at| heads[at]), None, card));
         }
         lines
+    }
+}
+
+/// A grid of links: a row for each node of some kinds, a column for each node of others, and
+/// in a cell the letter of each kind of link that runs from the row's node to the column's, in
+/// the order the binding names them.
+pub struct Cross<'a> {
+    /// The kinds its rows are of. With more than one, a row says which it is.
+    pub kinds: &'a [&'a str],
+    /// In reading order.
+    pub rows: Vec<&'a Node>,
+    /// In reading order.
+    pub columns: Vec<&'a Node>,
+    /// For each row, for each column, the letters of its marks.
+    pub cells: Vec<Vec<Vec<&'a str>>>,
+    /// The links of a marked kind that run from no row or to no column, so mark no cell.
+    pub loose: Vec<&'a Link>,
+}
+pub fn cross<'a>(
+    artifact: &'a Artifact,
+    rows: &'a [&'a str],
+    columns: &'a [&'a str],
+    marks: &'a [(&'a str, &'a str)],
+) -> Cross<'a> {
+    let (across, down) = (listed(artifact, rows), listed(artifact, columns));
+    let mut cells = vec![vec![vec![]; down.len()]; across.len()];
+    let mut loose = vec![];
+    let at = |nodes: &[&Node], id: &str| nodes.iter().position(|node| node.id == id);
+    for (link, letter) in marks {
+        for each in artifact.links.iter().filter(|each| each.kind == *link) {
+            match (at(&across, &each.from), at(&down, &each.to)) {
+                (Some(row), Some(column)) => cells[row][column].push(*letter),
+                _ => loose.push(each),
+            }
+        }
+    }
+    Cross {
+        kinds: rows,
+        rows: across,
+        columns: down,
+        cells,
+        loose,
+    }
+}
+impl Cross<'_> {
+    /// What heads each column where the grid is printed: what names a row, then each column's
+    /// node by its name.
+    pub fn heads(&self) -> Vec<String> {
+        let mut heads = match self.kinds {
+            [only] => vec![titled(only)],
+            _ => vec!["Kind".into(), "Item".into()],
+        };
+        heads.extend(self.columns.iter().map(|column| column.label.clone()));
+        heads
+    }
+    /// A line for each row: its name, then the letters in each cell, apart by a space.
+    pub fn lines(&self) -> Vec<Vec<String>> {
+        let line = |(node, cells): (&&Node, &Vec<Vec<&str>>)| {
+            let mut line = match self.kinds {
+                [_] => vec![node.label.clone()],
+                _ => vec![titled(&node.kind), node.label.clone()],
+            };
+            line.extend(cells.iter().map(|letters| letters.join(" ")));
+            line
+        };
+        self.rows.iter().zip(&self.cells).map(line).collect()
     }
 }
 
@@ -1182,7 +1369,8 @@ impl Format {
             Family::Table { .. }
             | Family::Timeline { .. }
             | Family::Graph { .. }
-            | Family::Matrix { .. } => Self::Csv,
+            | Family::Matrix(_)
+            | Family::Cross { .. } => Self::Csv,
         }
     }
     pub fn name(self) -> &'static str {
@@ -1224,16 +1412,17 @@ pub fn print(expert: &Expert, artifact: &Artifact, view: &View, notes: Option<&L
             let graph = graph(artifact, boxes, arrows);
             csv(&graph.heads(), &graph.lines(artifact))
         }
-        Family::Matrix {
+        Family::Matrix(grid) => {
+            let matrix = matrix(expert, artifact, grid);
+            csv(&matrix.heads(), &matrix.lines(artifact))
+        }
+        Family::Cross {
             rows,
             columns,
-            cards,
-            places,
-            arrows,
-            ..
+            marks,
         } => {
-            let matrix = matrix(artifact, [rows, columns, cards], places, arrows);
-            csv(&matrix.heads(), &matrix.lines(artifact))
+            let cross = cross(artifact, rows, columns, marks);
+            csv(&cross.heads(), &cross.lines())
         }
     }
 }

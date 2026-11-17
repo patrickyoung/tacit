@@ -594,6 +594,66 @@ impl State {
             Err(error) => format!("Could not save {name}: {error}"),
         };
     }
+    /// Asks where to save the map, read as an artifact (`expert::map`): the whole of it as
+    /// Markdown, or its thoughts as CSV where the file chosen ends so. The map's own sheet has
+    /// no views to choose among, so the file's ending chooses.
+    pub(super) fn choose_map_file(&mut self, tx: &mut Tx) {
+        let map = &expert::map::MAP;
+        let named = |c: &char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+        let title: String = self
+            .projection
+            .session
+            .title
+            .chars()
+            .filter(named)
+            .take(64)
+            .collect();
+        let title = match title.trim() {
+            "" => map.name,
+            title => title,
+        };
+        let options = rune::FileDialogOptions {
+            title: format!("Save the {}", map.noun()),
+            file_name: Some(format!("{title}.md")),
+            ..Default::default()
+        }
+        .filter(Format::Markdown.name(), &[Format::Markdown.extension()])
+        .filter(Format::Csv.name(), &[Format::Csv.extension()]);
+        tx.save_file(options, move |s: &mut State, result, _| match result {
+            Ok(Some(path)) => s.export_map_to(path),
+            Ok(None) => {}
+            Err(error) => s.status = format!("Cannot choose where to save: {error}"),
+        });
+    }
+    /// Prints the map as it stands now into the file the user chose: its outline, or for a
+    /// file that ends in .csv the table of its thoughts. The exports are the experts' own.
+    fn export_map_to(&mut self, mut path: PathBuf) {
+        let map = &expert::map::MAP;
+        let csv = Format::Csv.extension();
+        let wanted = |view: &&View| {
+            let format = Format::of(&view.family);
+            let ends = path.extension().is_some_and(|ending| ending == csv);
+            (format == Format::Csv) == ends
+        };
+        let Some(view) = map.views.iter().find(wanted) else {
+            return;
+        };
+        let format = Format::of(&view.family);
+        if path.extension().is_none() {
+            path.set_extension(format.extension());
+        }
+        let read = expert::map::read(&self.projection.session);
+        let mut printed = output::print(map, &read, view, self.library.as_deref());
+        if format == Format::Csv {
+            printed.insert(0, '\u{feff}');
+        }
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = name.to_string_lossy().into_owned();
+        self.status = match write_whole(&path, printed.as_bytes()) {
+            Ok(()) => format!("Saved {name}"),
+            Err(error) => format!("Could not save {name}: {error}"),
+        };
+    }
     /// Today, and the day each thought was said on, as far as the journal knows. Experts
     /// never look at a clock: this is where they are told the day.
     fn calendar(&self) -> Calendar {
@@ -890,15 +950,18 @@ fn lists(family: &Family, kind: &str) -> bool {
             bones,
             causes,
         } => [*head, *bones, *causes].contains(&kind),
-        Family::Matrix {
-            rows,
-            columns,
-            cards,
-            ..
-        } => [rows, columns, cards]
+        // A row or a column that is a node lists it, and so does a card.
+        Family::Matrix(grid) => [grid.rows, grid.columns]
             .iter()
+            .filter_map(|axis| match axis {
+                expert::Axis::Above(kinds) | expert::Axis::Led { to: kinds, .. } => Some(kinds),
+                expert::Axis::Kind | expert::Axis::Holds { .. } => None,
+            })
+            .chain([&grid.cards])
             .any(|kinds| kinds.contains(&kind)),
         Family::Document => true,
+        // A row is listed; a column only heads the grid.
+        Family::Cross { rows, .. } => rows.contains(&kind),
     }
 }
 /// Writes a file whole or not at all: beside where it goes first, then moved into place,
@@ -1249,34 +1312,41 @@ fn nothing(key: &str) -> El {
         .mt(10.0)
 }
 
-/// The artifact as a table: a row for each node of some kinds, an attribute to a column.
-fn table(page: &Page, listed: &output::Table, sheet: El) -> El {
-    if listed.rows.is_empty() {
-        return sheet.child(nothing("table-empty"));
-    }
+/// One line of what a table or a grid of links lists: its node, what it sits under, what is
+/// said of it in words under its name, and what stands in each of its columns.
+struct Listed<'a> {
+    node: &'a Node,
+    under: Option<&'a Node>,
+    said: Vec<String>,
+    cells: Vec<El>,
+}
+
+/// Rows of nodes under a head for each column: the drawing a table and a grid of links share.
+/// A row is named by its node, with its kind where the rows are of several, and pressing it
+/// shows what it rests on. `key` names the whole, and its head with `-head`.
+fn listing(page: &Page, kinds: &[&str], heads: Vec<El>, lines: Vec<Listed>, key: &str) -> El {
     let width = page.width.clamp(280.0, MEASURE);
-    let several = listed.kinds.len() != 1;
+    let several = kinds.len() != 1;
     // The name of a row takes what the columns leave, and they leave it room to be read in.
-    let columns = listed.columns.len().max(1) as f32;
+    let columns = heads.len().max(1) as f32;
     let cell = ((width - 24.0 - 150.0) / columns - GUTTER).clamp(56.0, 96.0);
-    let named = match listed.kinds {
+    let named = match kinds {
         [only] => titled(only),
         _ => "Item".into(),
     };
     let mut head = row()
-        .key("table-head")
+        .key(format!("{key}-head"))
         .gap(GUTTER)
         .px(12.0)
         .pt(10.0)
         .pb(4.0)
         .child(kit::eyebrow(named, MUTED).grow(1.0).min_w(0.0));
-    for column in listed.columns {
-        head = head.child(kit::eyebrow(titled(column), MUTED).w(cell));
+    for each in heads {
+        head = head.child(each.w(cell));
     }
-    let mut table = col().key("table").max_w(width).child(head);
-    for line in &listed.rows {
+    let mut table = col().key(key).max_w(width).child(head);
+    for line in lines {
         let node = line.node;
-        let kind = page.expert.kind(&node.kind);
         let mut name = row().gap(8.0);
         if several {
             let ink = hue(page.expert, &node.kind);
@@ -1296,17 +1366,12 @@ fn table(page: &Page, listed: &output::Table, sheet: El) -> El {
         if let Some(under) = line.under {
             named = named.child(label(&under.label, 12.0, MUTED).wrap_anywhere());
         }
+        for said in line.said {
+            named = named.child(label(said, 12.0, BLUE).wrap_anywhere());
+        }
         let mut cells = row().gap(GUTTER).child(named);
-        for (column, held) in listed.columns.iter().zip(&line.values) {
-            let reads = kind.and_then(|kind| kind.attr(column));
-            let reads = reads.map(|attr| attr.reads);
-            cells = cells.child(
-                match held {
-                    Some(held) => label(value(reads, held), 12.5, INK).wrap_anywhere(),
-                    None => label("–", 12.5, MUTED.alpha(0.6)),
-                }
-                .w(cell),
-            );
+        for each in line.cells {
+            cells = cells.child(each.w(cell));
         }
         let shell = col().gap(3.0).px(12.0).py(7.0).child(cells);
         let mut entry = entry(format!("row-{}", node.id), node, shell);
@@ -1315,7 +1380,125 @@ fn table(page: &Page, listed: &output::Table, sheet: El) -> El {
         }
         table = table.child(entry);
     }
-    sheet.child(table)
+    table
+}
+
+/// The artifact as a table: a row for each node of some kinds, an attribute to a column.
+fn table(page: &Page, listed: &output::Table, sheet: El) -> El {
+    if listed.rows.is_empty() {
+        return sheet.child(nothing("table-empty"));
+    }
+    let heads = listed.columns.iter();
+    let heads = heads
+        .map(|column| kit::eyebrow(titled(column), MUTED))
+        .collect();
+    let mut lines = vec![];
+    for line in &listed.rows {
+        let kind = page.expert.kind(&line.node.kind);
+        let held = listed.columns.iter().zip(&line.values);
+        let cells = held.map(|(column, held)| {
+            let reads = kind.and_then(|kind| kind.attr(column));
+            let reads = reads.map(|attr| attr.reads);
+            match held {
+                Some(held) => label(value(reads, held), 12.5, INK).wrap_anywhere(),
+                None => label("–", 12.5, MUTED.alpha(0.6)),
+            }
+        });
+        lines.push(Listed {
+            node: line.node,
+            under: line.under,
+            said: vec![],
+            cells: cells.collect(),
+        });
+    }
+    sheet.child(listing(page, listed.kinds, heads, lines, "table"))
+}
+
+/// The artifact as a grid of links: a row for each node of some kinds, a column for each node
+/// of others, and in a cell the letter of each kind of link from the row's node to the
+/// column's. Under the grid, what each letter stands for, and what those links say that no
+/// cell can, in words. A page too narrow for a column to each node says each row's marks
+/// under its name instead, a line to each.
+fn cross(page: &Page, grid: &output::Cross, marks: &[(&str, &str)], mut sheet: El) -> El {
+    if grid.rows.is_empty() || grid.columns.is_empty() {
+        return sheet.child(nothing("cross-empty"));
+    }
+    // The room a column would have, as a table measures it: a column is too narrow for its
+    // head below what a table's column keeps to.
+    let width = page.width.clamp(280.0, MEASURE);
+    let room = (width - 24.0 - 150.0) / grid.columns.len() as f32 - GUTTER;
+    let fits = room >= 56.0;
+    let link = |letter: &str| marks.iter().find(|(_, each)| *each == letter);
+    let mut lines = vec![];
+    for (node, cells) in grid.rows.iter().zip(&grid.cells) {
+        let under = node.parent.as_deref().and_then(|id| page.artifact.node(id));
+        let line = match fits {
+            true => {
+                let cells = cells.iter().map(|letters| match letters.is_empty() {
+                    true => label("–", 12.5, MUTED.alpha(0.6)),
+                    false => kit::caption(letters.join(" "), 12.5, 600.0, INK),
+                });
+                let cells = cells.collect();
+                Listed {
+                    node,
+                    under,
+                    said: vec![],
+                    cells,
+                }
+            }
+            false => {
+                let mut said = vec![];
+                for (column, letters) in grid.columns.iter().zip(cells) {
+                    for letter in letters {
+                        let named =
+                            link(letter).map_or(letter.to_string(), |(link, _)| words(link));
+                        said.push(format!("{named} {}", column.label));
+                    }
+                }
+                Listed {
+                    node,
+                    under,
+                    said,
+                    cells: vec![],
+                }
+            }
+        };
+        lines.push(line);
+    }
+    let heads = match fits {
+        true => grid.columns.iter(),
+        false => [].iter(),
+    };
+    let heads = heads.map(|node| kit::eyebrow(node.label.as_str(), MUTED).wrap());
+    sheet = sheet.child(listing(page, grid.kinds, heads.collect(), lines, "cross"));
+    // What each letter stands for, as a key under the grid, where there are letters.
+    if !fits {
+        return loose(page, grid, sheet);
+    }
+    let key: Vec<String> = marks
+        .iter()
+        .map(|(link, letter)| format!("{letter} {}", words(link)))
+        .collect();
+    sheet = sheet.child(
+        label(key.join(" · "), 12.0, MUTED)
+            .key("cross-key")
+            .max_w(MEASURE)
+            .px(12.0)
+            .pt(6.0)
+            .wrap_anywhere(),
+    );
+    loose(page, grid, sheet)
+}
+/// The links a grid marks that run from no row or to no column, said in words under it.
+fn loose(page: &Page, grid: &output::Cross, mut sheet: El) -> El {
+    if grid.loose.is_empty() {
+        return sheet;
+    }
+    sheet = sheet.child(heading("NOT IN THE GRID"));
+    for link in &grid.loose {
+        sheet = sheet.child(unjoined(page, link));
+    }
+    sheet
 }
 
 /// The days a row stands on, as they read under its name: "due 20 Nov 2026", or
@@ -1784,7 +1967,12 @@ fn graph(page: &Page, graph: &output::Graph, mut sheet: El) -> El {
         return sheet;
     }
     sheet = sheet.child(heading("NOT IN THE DIAGRAM"));
-    let why = format!("No “{}” joins it to anything here", words(graph.link));
+    let why = match graph.link {
+        tacit::artifact::PARENT => {
+            "It sits under nothing here, and nothing here sits under it".into()
+        }
+        link => format!("No “{}” joins it to anything here", words(link)),
+    };
     for each in &graph.apart {
         let entry = node(page, 0, each, Some(&why));
         sheet = sheet.child(col().key(format!("apart-{}", each.id)).child(entry));
@@ -1986,18 +2174,21 @@ fn sheet(s: &State, expert: &'static Expert) -> El {
             let fish = output::fishbone(artifact, head, bones, causes);
             board::fishbone(&page, &fish, sheet)
         }
-        Family::Matrix {
-            rows,
-            columns,
-            cards,
-            places,
-            arrows,
-            load,
-        } => {
-            let matrix = output::matrix(artifact, [rows, columns, cards], places, arrows);
-            board::matrix(&page, &matrix, load, sheet)
+        Family::Matrix(ref grid) => {
+            let matrix = output::matrix(expert, artifact, grid);
+            board::matrix(&page, &matrix, sheet)
         }
         Family::Document => board::document(&page, sheet),
+        Family::Cross {
+            rows,
+            columns,
+            marks,
+        } => cross(
+            &page,
+            &output::cross(artifact, rows, columns, marks),
+            marks,
+            sheet,
+        ),
     };
     aside(whole, read, review)
 }

@@ -264,7 +264,7 @@ fn main() -> Result<(), String> {
         expert: &PLANNER,
         talk: &TALK,
         today: TODAY,
-        notes: Some(checklist),
+        notes: Some(checklist()),
         score: &held,
     })
 }

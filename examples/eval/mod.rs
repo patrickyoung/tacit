@@ -5,17 +5,26 @@
 //!
 //! The arguments are the same for all of them:
 //!   [runs=1] [model=MODEL] [effort=low] [part=40] [update=N] [grounded=1] [review=1] [mend=1]
-//!     [alongside=ID] [save=DIR] [trace=1]
+//!     [alongside=ID] [mapped=1] [map=FILE] [save=DIR] [load=DIR] [trace=1]
 //!
 //! `update=N` builds from the first N thoughts and then updates with the rest, as a talk that
 //! went on would. `grounded=1` shows the expert the eval's notes, where it has any. `review=1`
 //! has the second reader check what was built (`expert::critic`), and `mend=1` then has the
 //! expert mend what the review found and scores the artifact again. `alongside=ID` first has
 //! another expert build from the same talk and shows its artifact to this one, as the app
-//! does. `save=DIR` writes each run as a session a renderer can read. `trace=1` prints what
-//! goes to the model and what it answers.
+//! does. `mapped=1` first has the real map agent lay the talk out as a mind map, as the app
+//! would while it was said (`map.rs`), and the expert builds from that session, its branches
+//! and parked thoughts with it; what the map cost is said apart from the expert's. With
+//! `map=FILE` the map is saved there the first time and read from there afterwards, so that
+//! every run builds from the same map. `save=DIR` writes each run as a session a renderer can read, and `load=DIR` scores the
+//! runs it wrote again, as they were saved, with no model asked and nothing spent: give it
+//! `grounded=1` where the runs were. `trace=1` prints what goes to the model and what it answers.
+//!
+//! An eval of an expert's own is a [`case::Case`]: the talk and a table of what is wanted.
 // An eval takes what it needs of the helpers here, and none needs them all.
 #![allow(dead_code)]
+pub mod case;
+pub mod map;
 pub mod talks;
 
 use openrouter_rs::{OpenRouterClient, api::chat::Message};
@@ -38,7 +47,7 @@ pub struct Eval<'a> {
     /// The day the talk is held on, counted from the first of 1970.
     pub today: i64,
     /// The knowledge base a grounded run is shown, where the eval has one.
-    pub notes: Option<fn() -> Library>,
+    pub notes: Option<Library>,
     /// What the artifact built from the talk is held to; a grounded run can be held to more.
     pub score: &'a dyn Fn(&Artifact, bool) -> Vec<Check>,
 }
@@ -74,12 +83,21 @@ struct Args {
     mend: bool,
     /// Another expert builds first, and this one is shown its artifact.
     alongside: Option<&'static Expert>,
+    /// The talk is laid out as a mind map by the map agent before the expert builds.
+    mapped: bool,
+    /// Where that map is kept, to be read again by every later run.
+    map: Option<String>,
     save: Option<String>,
+    /// Where runs saved before are read from, to be scored with no model asked.
+    load: Option<String>,
     trace: bool,
+    /// The model and the effort asked for, where they are not the configured ones.
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 /// `key=value` arguments; a bare number is the run count.
-fn args(eval: &Eval, config: &mut CloudConfig) -> Result<Args, String> {
+fn args(eval: &Eval) -> Result<Args, String> {
     let mut args = Args {
         runs: 1,
         part: expert::turn::PART,
@@ -88,8 +106,13 @@ fn args(eval: &Eval, config: &mut CloudConfig) -> Result<Args, String> {
         review: false,
         mend: false,
         alongside: None,
+        mapped: false,
+        map: None,
         save: None,
+        load: None,
         trace: false,
+        model: None,
+        effort: None,
     };
     for arg in std::env::args().skip(1) {
         let (key, value) = arg.split_once('=').unwrap_or(("runs", &arg));
@@ -100,8 +123,8 @@ fn args(eval: &Eval, config: &mut CloudConfig) -> Result<Args, String> {
         };
         match key {
             "runs" => args.runs = number()?.clamp(1, 5),
-            "model" => config.build_model = value.into(),
-            "effort" => config.build_effort = value.into(),
+            "model" => args.model = Some(value.into()),
+            "effort" => args.effort = Some(value.into()),
             "part" => args.part = number()?.max(1),
             "update" => args.update = number()?.clamp(1, eval.talk.len()),
             "grounded" => args.grounded = value != "0",
@@ -111,7 +134,10 @@ fn args(eval: &Eval, config: &mut CloudConfig) -> Result<Args, String> {
                 let other = expert::find(value).filter(|other| other.id != eval.expert.id);
                 args.alongside = Some(other.ok_or(format!("No other expert in {arg}"))?);
             }
+            "mapped" => args.mapped = value != "0",
+            "map" => args.map = Some(value.into()),
             "save" => args.save = Some(value.into()),
+            "load" => args.load = Some(value.into()),
             "trace" => args.trace = value != "0",
             // Which expert is asked, and of which talk, is the eval's own to read, where it
             // has a choice.
@@ -121,6 +147,18 @@ fn args(eval: &Eval, config: &mut CloudConfig) -> Result<Args, String> {
     }
     if args.grounded && eval.notes.is_none() {
         return Err("This eval has no notes to show its expert".into());
+    }
+    if args.map.is_some() && !args.mapped {
+        return Err("map=FILE keeps the map of mapped=1".into());
+    }
+    if args.mapped && args.update < eval.talk.len() {
+        return Err("The map is laid out of the whole talk, so mapped=1 takes no update".into());
+    }
+    if args.mapped && args.load.is_some() {
+        return Err("A run that is loaded is scored on the session it saved".into());
+    }
+    if args.load.is_some() && args.save.is_some() {
+        return Err("A run that is loaded is not built, so there is nothing to save".into());
     }
     Ok(args)
 }
@@ -134,6 +172,17 @@ struct Bench<'a> {
     args: &'a Args,
     /// The knowledge base the expert is shown, when the run is grounded.
     library: Option<&'a Library>,
+    /// The talk as the map agent laid it out, when the run is mapped.
+    map: Option<&'a Session>,
+}
+
+/// The talk as it was said, with no map.
+fn said(talk: &[&str]) -> Session {
+    let mut session = Session::default();
+    for words in talk {
+        session.add(words);
+    }
+    session
 }
 
 /// A message's words, as they go to the model.
@@ -374,6 +423,11 @@ impl Check {
         self.must = false;
         self
     }
+    /// What it came to: its name, whether a run that misses it falls short, and whether it
+    /// was met.
+    pub fn verdict(&self) -> (&'static str, bool, bool) {
+        (self.name, self.must, self.pass)
+    }
 }
 /// Passes when the artifact has what was looked for.
 pub fn has(name: &'static str, pass: bool) -> Check {
@@ -433,15 +487,14 @@ fn save(dir: &Path, session: &Session, events: Vec<Event>) -> Result<(), String>
     Ok(())
 }
 
-/// Shows an artifact and holds it to the eval's checks. Returns those it must meet and did
-/// not.
+/// Shows an artifact and holds it to the eval's checks, with more of them where the run was
+/// shown the eval's notes. Returns those it must meet and did not.
 fn hold(
-    bench: &Bench,
+    (eval, grounded): (&Eval, bool),
     session: &Session,
     artifact: &Artifact,
     others: &[Arc<Artifact>],
 ) -> Vec<&'static str> {
-    let eval = bench.eval;
     show(eval, artifact);
     let found = expert::findings(eval.expert, artifact, session);
     println!("\nThe checks still find {} thing(s).", found.len());
@@ -449,7 +502,7 @@ fn hold(
         println!("  - {}", finding.note());
     }
     println!();
-    let mut checks = (eval.score)(artifact, bench.args.grounded);
+    let mut checks = (eval.score)(artifact, grounded);
     checks.extend(others.iter().map(|other| agrees(artifact, other)));
     for check in &checks {
         let mark = match (check.pass, check.must) {
@@ -478,15 +531,12 @@ fn talk(bench: &Bench, run: usize) -> Result<Outcome, String> {
     {
         return Err(format!("{} already holds a session", taken.display()));
     }
-    let (mut session, mut made) = (Session::default(), Made::default());
+    let mut made = Made::default();
     let started = Instant::now();
     // What another expert made of the whole talk stands beside this one's from the start.
     let mut others = vec![];
     if let Some(other) = args.alongside {
-        let mut whole = Session::default();
-        for words in eval.talk {
-            whole.add(words);
-        }
+        let whole = bench.map.cloned().unwrap_or_else(|| said(eval.talk));
         println!("--- first, {} ---", other.who().to_lowercase());
         others.push(Arc::new(build(
             bench,
@@ -497,9 +547,10 @@ fn talk(bench: &Bench, run: usize) -> Result<Outcome, String> {
         )?));
         println!("\n--- then, {} ---", eval.expert.who().to_lowercase());
     }
-    for words in &eval.talk[..args.update] {
-        session.add(words);
-    }
+    let mut session = match bench.map {
+        Some(map) => map.clone(),
+        None => said(&eval.talk[..args.update]),
+    };
     let mut artifact = build(bench, eval.expert, &session, (None, &others), &mut made)?;
     if args.update < eval.talk.len() {
         for words in &eval.talk[args.update..] {
@@ -514,7 +565,8 @@ fn talk(bench: &Bench, run: usize) -> Result<Outcome, String> {
             &mut made,
         )?;
     }
-    let short = hold(bench, &session, &artifact, &others);
+    let held = (eval, args.grounded);
+    let short = hold(held, &session, &artifact, &others);
     let (mut remarks, mut mended) = (None, None);
     if args.review || args.mend {
         let found = review(bench, &session, &artifact, &mut made.usage)?;
@@ -534,7 +586,7 @@ fn talk(bench: &Bench, run: usize) -> Result<Outcome, String> {
                 (Some(&artifact), &others),
                 &mut made,
             )?;
-            mended = Some(hold(bench, &session, &artifact, &others));
+            mended = Some(hold(held, &session, &artifact, &others));
         }
     }
     let Made { mut usage, events } = made;
@@ -573,10 +625,60 @@ pub fn run(eval: &Eval) -> Result<(), String> {
     }
 }
 
+/// The runs `save=DIR` wrote, scored as they were saved: each artifact the expert made, with
+/// what other experts made beside it. No model is asked.
+fn saved(eval: &Eval, args: &Args, dir: &Path) -> Result<Vec<Outcome>, String> {
+    let unread = |error: std::io::Error| format!("Could not read {}: {error}", dir.display());
+    let mut runs: Vec<(u64, std::path::PathBuf)> = vec![];
+    for entry in std::fs::read_dir(dir).map_err(unread)? {
+        let path = entry.map_err(unread)?.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if let Some(run) = name.strip_prefix("run-").and_then(|run| run.parse().ok()) {
+            runs.push((run, path.join("session.tacit")));
+        }
+    }
+    runs.sort();
+    if runs.is_empty() {
+        return Err(format!("{} holds no saved run", dir.display()));
+    }
+    let mut outcomes = vec![];
+    for (run, path) in runs {
+        println!("\n=== run {run}, as saved ===");
+        let unread = |error: std::io::Error| format!("Could not read {}: {error}", path.display());
+        let journal = Journal::read(&path).map_err(unread)?;
+        let mut made = journal.at(journal.duration()).map_err(unread)?;
+        let name = eval.expert.artifact;
+        let artifact = made.artifacts.remove(name);
+        let artifact = artifact.ok_or(format!("{} holds no {name}", path.display()))?;
+        let others: Vec<Arc<Artifact>> = made.artifacts.into_values().collect();
+        let short = hold((eval, args.grounded), &made.session, &artifact, &others);
+        outcomes.push(Outcome {
+            short,
+            remarks: None,
+            mended: None,
+            cost: 0.0,
+        });
+    }
+    println!("\nScored as saved: no model was asked and nothing was spent.");
+    Ok(outcomes)
+}
+
 /// Runs the eval as its arguments ask, and says what each run came to.
 pub fn outcomes(eval: &Eval) -> Result<Vec<Outcome>, String> {
+    let args = args(eval)?;
+    if let Some(dir) = &args.load {
+        return saved(eval, &args, Path::new(dir));
+    }
     let mut config = CloudConfig::from_env()?.ok_or("OpenRouter is not configured")?;
-    let args = args(eval, &mut config)?;
+    if let Some(model) = &args.model {
+        config.build_model = model.clone();
+    }
+    if let Some(effort) = &args.effort {
+        config.build_effort = effort.clone();
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -586,20 +688,29 @@ pub fn outcomes(eval: &Eval) -> Result<Vec<Outcome>, String> {
         "{:<8} {} (effort {:?})",
         eval.expert.id, config.build_model, config.build_effort
     );
-    let library = eval.notes.filter(|_| args.grounded).map(|notes| notes());
-    for note in library.iter().flat_map(Library::notes) {
+    let library = eval.notes.as_ref().filter(|_| args.grounded);
+    for note in library.iter().flat_map(|library| library.notes()) {
         println!("shown    the note [{}] {}", note.id, note.title);
     }
     for (at, words) in eval.talk.iter().enumerate() {
         println!("{:>3}. {words}", at + 1);
     }
+    let map = match args.mapped {
+        true => {
+            let file = args.map.as_deref().map(Path::new);
+            let cloud = (&client, &config);
+            Some(map::session(eval.talk, file, cloud, &runtime)?)
+        }
+        false => None,
+    };
     let bench = Bench {
         eval,
         client: &client,
         config: &config,
         runtime: &runtime,
         args: &args,
-        library: library.as_ref(),
+        library,
+        map: map.as_ref(),
     };
     let mut outcomes = vec![];
     for run in 1..=args.runs {

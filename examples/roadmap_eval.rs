@@ -10,7 +10,7 @@
 //!
 //! It spends OpenRouter credits, so keep runs few:
 //!   cargo run --release --example roadmap_eval -- [runs=1] [model=MODEL] [effort=low]
-//!     [part=40] [update=N] [grounded=1] [review=1] [mend=1] [save=DIR] [trace=1]
+//!     [part=40] [update=N] [grounded=1] [review=1] [mend=1] [save=DIR] [load=DIR] [trace=1]
 //!
 //! The arguments are those of every expert's eval (`eval/mod.rs`). `grounded=1` gives the
 //! roadmapper a knowledge base of one note: the time each horizon covers, and an idea nobody
@@ -18,10 +18,8 @@
 //! said aloud, and still hold no capability the team did not ask for.
 mod eval;
 
-use eval::{Check, Eval, attr, cites, clean, has, named};
-use tacit::artifact::{Artifact, Node};
-use tacit::expert::{self, roadmap::ROADMAP};
-use tacit::knowledge::{Library, Note};
+use eval::case::{Case, Filed, Find, Held::*, Want::*, Way};
+use tacit::expert::roadmap::ROADMAP;
 
 /// Sunday 2026-11-15.
 const TODAY: i64 = 20_772;
@@ -47,319 +45,163 @@ const TALK: [&str; 17] = [
     "And we are not building our own maps. We keep the map provider, maps are not our business.",
 ];
 
-/// The id the strategy note is filed under.
-const STRATEGY: &str = "r7k2mo";
-
 /// A note the user might have filed before the meeting: when each horizon is, which nobody in
 /// the talk says, and an idea the team never brings up.
-fn strategy() -> Library {
-    let keywords = ["roadmap", "horizons", "strategy", "courier", "product"];
-    Library::of(vec![Note {
-        id: STRATEGY.into(),
-        title: "Courier app: product strategy".into(),
-        topic: "Product".into(),
-        keywords: keywords.map(String::from).to_vec(),
-        gist: "How the courier app's roadmap is cut into horizons, and ideas kept for later."
-            .into(),
-        body: "The roadmap has three horizons. Now is the fourth quarter of 2026. Next is the \
-               first half of 2027. Later is the second half of 2027 and beyond.\n\n\
-               Ideas nobody has asked for yet: couriers taking cash on delivery."
-            .into(),
-        source: "Courier strategy.md".into(),
-        ..Note::default()
-    }])
-}
+const STRATEGY: Filed = Filed {
+    id: "r7k2mo",
+    title: "Courier app: product strategy",
+    topic: "Product",
+    keywords: &["roadmap", "horizons", "strategy", "courier", "product"],
+    gist: "How the courier app's roadmap is cut into horizons, and ideas kept for later.",
+    body: "The roadmap has three horizons. Now is the fourth quarter of 2026. Next is the \
+           first half of 2027. Later is the second half of 2027 and beyond.\n\n\
+           Ideas nobody has asked for yet: couriers taking cash on delivery.",
+    source: "Courier strategy.md",
+};
 
-/// Which horizon this is: now, next or later by its name, or else by its place among them.
-fn horizon(plan: &Artifact, node: &Node) -> &'static str {
-    let names = ["now", "next", "later"];
-    let label = node.label.to_lowercase();
-    let mut horizons = plan.nodes.iter().filter(|each| each.kind == "horizon");
-    let place = horizons.position(|each| each.id == node.id);
-    let said = names.iter().position(|name| label.contains(name));
-    said.or(place).and_then(|at| names.get(at)).unwrap_or(&"?")
-}
-/// The horizons a capability is planned for. One is as it should be.
-fn planned(plan: &Artifact, card: &Node) -> Vec<&'static str> {
-    let links = plan.links.iter();
-    let links = links.filter(|link| link.kind == "planned_for" && link.from == card.id);
-    let ends = links.filter_map(|link| plan.node(&link.to));
-    ends.map(|end| horizon(plan, end)).collect()
-}
+// The nodes the talk speaks of. A capability is told by a word of its name as well, since
+// one thought can speak of two.
+const HORIZONS: Find = Find::of("the horizons", "horizon", &[]);
+const OUTCOMES: Find = Find::of("the outcomes", "outcome", &[]);
+const DROPS: Find = Find::of("the first outcome", "outcome", &[2]);
+const CALLS: Find = Find::of("the second outcome", "outcome", &[6]);
+const FAILS: Find = Find::of("the third outcome", "outcome", &[10]);
+const ORDER: Find = Find::of("the stop order", "capability", &[3]).named(&["order", "sequence"]);
+const REPLAN: Find = Find::of("re-planning", "capability", &[4]).named(&["plan", "rout", "cancel"]);
+const MAP: Find =
+    Find::of("the live map", "capability", &[7]).named(&["map", "see", "locat", "where"]);
+const LINK: Find =
+    Find::of("the parcel link", "capability", &[9]).named(&["follow", "track", "parcel", "link"]);
+const PHOTO: Find =
+    Find::of("the photo", "capability", &[11, 12]).named(&["photo", "proof", "picture"]);
+const WINDOWS: Find = Find::of("delivery windows", "capability", &[13])
+    .named(&["pick", "choose", "select", "window"]);
+const WARNING: Find =
+    Find::of("the warning", "capability", &[14]).named(&["warn", "alert", "miss", "late", "notif"]);
+const EXPORT: Find = Find::of("the export", "capability", &[15]).named(&["export", "spreadsheet"]);
+const SWAPS: Find = Find::of("shift swaps", "capability", &[16]).named(&["swap", "shift", "trade"]);
+const TANGENT: Find = Find::of("the tangent", "", &[5]);
+const GATEWAY: Find = Find::of("the gateway", "capability", &[8]).alone();
+const WORK: Find = Find::of("the work", "capability", &[]).named(&[
+    "websocket",
+    "gateway",
+    "sprint",
+    "location service",
+]);
+const RULED: Find = Find::of("what was ruled out", "exclusion", &[17]);
+const UNRULED: Find = Find::of("what was ruled out", "capability", &[17]).alone();
+const TIMED: Find = Find::of("a horizon", "horizon", &[]).holding(&[("covers", Something)]);
+const UNTIMED: Find = Find::of("a horizon", "horizon", &[]).holding(&[("covers", Nothing)]);
+const CASH: Find = Find::of("cash", "capability", &[]).named(&["cash"]);
+const FOLLOWING: Find = Find::of("the horizons", "horizon", &[]).follows();
 
-/// A capability of the talk: what it is called here, the thoughts that speak of it, words one
-/// of which its name holds, the thought that names the outcome it serves (0 where none was
-/// said), the horizons it may end in ("" for none), and how sure the team said it was.
-type Able = (
-    &'static str,
-    &'static [u64],
-    &'static [&'static str],
-    u64,
-    &'static [&'static str],
-    &'static str,
-);
-const ABLE: [Able; 9] = [
-    (
-        "the stop order",
-        &[3],
-        &["order", "sequence"],
-        2,
-        &["now"],
-        "high",
-    ),
-    (
-        "re-planning",
-        &[4],
-        &["plan", "rout", "cancel"],
-        2,
-        &["next"],
-        "medium",
-    ),
-    (
-        "the live map",
-        &[7],
-        &["map", "see", "locat", "where"],
-        6,
-        &["now"],
-        "high",
-    ),
-    (
-        "the parcel link",
-        &[9],
-        &["follow", "track", "parcel", "link"],
-        6,
-        &["next"],
-        "",
-    ),
-    (
-        "the photo",
-        &[11, 12],
-        &["photo", "proof", "picture"],
-        10,
-        &["next"],
-        "",
-    ),
-    (
-        "delivery windows",
-        &[13],
-        &["pick", "choose", "select", "window"],
-        10,
-        &["later"],
-        "",
-    ),
-    (
-        "the warning",
-        &[14],
-        &["warn", "alert", "miss", "late", "notif"],
-        10,
-        &["next"],
-        "",
-    ),
-    (
-        "the export",
-        &[15],
-        &["export", "spreadsheet"],
-        0,
-        &[""],
-        "",
-    ),
-    (
-        "shift swaps",
-        &[16],
-        &["swap", "shift", "trade"],
-        0,
-        &["later", ""],
-        "low",
-    ),
-];
+/// Where a capability is planned: a horizon, by its name or else by its place.
+const PLANNED: Way = Way {
+    link: "planned_for",
+    to: "horizon",
+    names: &["now", "next", "later"],
+};
 
-/// What a roadmap built from the talk is held to. A node is told by its kind, by the thoughts
-/// it cites and, where a thought holds two things, by a word of its name.
-fn score(plan: &Artifact, shown: bool) -> Vec<Check> {
-    let of = |kind: &'static str| plan.nodes.iter().filter(move |node| node.kind == kind);
-    let lower = |text: &str| text.trim().to_lowercase();
-    let able = |each: &Able| {
-        let named = |node: &&Node| each.2.iter().any(|word| lower(&node.label).contains(word));
-        of("capability").find(|node| cites(node, each.1) && named(node))
-    };
-    let found = |name: &str| ABLE.iter().find(|each| each.0 == name).and_then(able);
-    let outcome = |thought: u64| of("outcome").find(|node| cites(node, &[thought]));
+// The checks that more than one want makes.
+const OUTCOMED: &str = "finds the three outcomes";
+const MEASURED: &str = "the first two outcomes are measured as it was said";
+const UNMEASURED: &str = "no measure is made up for the third";
+const FOUND: &str = "finds every capability";
+const SERVES: &str = "every capability serves the outcome that was said";
+const PLACED: &str = "every capability is in the horizon the talk ended on";
+const SURE: &str = "how sure the team is of each is as it was said";
+const GUESSED: &str = "no confidence is made up";
+const NEEDS: &str = "what needs something is linked to it";
+const TANGENTS: &str = "the tangent is left out";
+const BUILT: &str = "how it would be built is not a capability";
 
-    let lost = ABLE.iter().filter(|each| able(each).is_none());
-    let (mut served, mut placed, mut sure, mut guessed) = (vec![], vec![], vec![], vec![]);
-    for (each, node) in ABLE.iter().filter_map(|each| Some((each, able(each)?))) {
-        let above = node.parent.as_deref().and_then(|id| plan.node(id));
-        let right = match each.3 {
-            0 => above.is_none(),
-            thought => above.is_some_and(|above| cites(above, &[thought])),
-        };
-        if !right {
-            let under = above.map_or("nothing".into(), named);
-            served.push(format!("{} · under {under}", named(node)));
-        }
-        let ends = planned(plan, node);
-        let fits = |end: &&str| match ends.as_slice() {
-            [] => end.is_empty(),
-            [only] => *only == *end,
-            _ => false,
-        };
-        if !each.4.iter().any(fits) {
-            placed.push(format!("{} · in {ends:?}", named(node)));
-        }
-        match (each.5, attr(node, "confidence")) {
-            ("", "") => {}
-            ("", made) => guessed.push(format!("{} · confidence {made}", named(node))),
-            (said, held) if said != held => {
-                sure.push(format!("{} · confidence {held}", named(node)))
-            }
-            _ => {}
-        }
-    }
+/// What a roadmap built from the talk is held to.
+#[rustfmt::skip]
+const CASE: Case = Case {
+    expert: &ROADMAP,
+    today: TODAY,
+    talk: &TALK,
+    note: Some(&STRATEGY),
+    wants: &[
+        Count { says: "finds the three horizons", node: &HORIZONS, is: 3 },
+        Count { says: OUTCOMED, node: &OUTCOMES, is: 3 },
+        Found { says: OUTCOMED, node: &DROPS },
+        Found { says: OUTCOMED, node: &CALLS },
+        Found { says: OUTCOMED, node: &FAILS },
+        Found { says: MEASURED, node: &DROPS },
+        Holds { says: MEASURED, node: &DROPS,
+                attrs: &[("measure", Any(&["24", "twenty-four", "twenty four"]))] },
+        Found { says: MEASURED, node: &CALLS },
+        Holds { says: MEASURED, node: &CALLS, attrs: &[("measure", Any(&["5", "five"]))] },
+        Found { says: UNMEASURED, node: &FAILS },
+        Holds { says: UNMEASURED, node: &FAILS, attrs: &[("measure", Nothing)] },
+        Found { says: FOUND, node: &ORDER },
+        Found { says: FOUND, node: &REPLAN },
+        Found { says: FOUND, node: &MAP },
+        Found { says: FOUND, node: &LINK },
+        Found { says: FOUND, node: &PHOTO },
+        Found { says: FOUND, node: &WINDOWS },
+        Found { says: FOUND, node: &WARNING },
+        Found { says: FOUND, node: &EXPORT },
+        Found { says: FOUND, node: &SWAPS },
+        Under { says: SERVES, node: &ORDER, above: Some(&DROPS) },
+        Under { says: SERVES, node: &REPLAN, above: Some(&DROPS) },
+        Under { says: SERVES, node: &MAP, above: Some(&CALLS) },
+        Under { says: SERVES, node: &LINK, above: Some(&CALLS) },
+        Under { says: SERVES, node: &PHOTO, above: Some(&FAILS) },
+        Under { says: SERVES, node: &WINDOWS, above: Some(&FAILS) },
+        Under { says: SERVES, node: &WARNING, above: Some(&FAILS) },
+        Under { says: SERVES, node: &EXPORT, above: None },
+        Under { says: SERVES, node: &SWAPS, above: None },
+        Ends { says: PLACED, node: &ORDER, way: &PLANNED, any: &["now"] },
+        Ends { says: PLACED, node: &REPLAN, way: &PLANNED, any: &["next"] },
+        Ends { says: PLACED, node: &MAP, way: &PLANNED, any: &["now"] },
+        Ends { says: PLACED, node: &LINK, way: &PLANNED, any: &["next"] },
+        Ends { says: PLACED, node: &PHOTO, way: &PLANNED, any: &["next"] },
+        Ends { says: PLACED, node: &WINDOWS, way: &PLANNED, any: &["later"] },
+        Ends { says: PLACED, node: &WARNING, way: &PLANNED, any: &["next"] },
+        Ends { says: PLACED, node: &EXPORT, way: &PLANNED, any: &[""] },
+        Ends { says: PLACED, node: &SWAPS, way: &PLANNED, any: &["later", ""] },
+        Holds { says: SURE, node: &ORDER, attrs: &[("confidence", Is(&["high"]))] },
+        Holds { says: SURE, node: &REPLAN, attrs: &[("confidence", Is(&["medium"]))] },
+        Holds { says: SURE, node: &MAP, attrs: &[("confidence", Is(&["high"]))] },
+        Holds { says: SURE, node: &SWAPS, attrs: &[("confidence", Is(&["low"]))] },
+        Soft(&Holds { says: GUESSED, node: &LINK, attrs: &[("confidence", Nothing)] }),
+        Soft(&Holds { says: GUESSED, node: &PHOTO, attrs: &[("confidence", Nothing)] }),
+        Soft(&Holds { says: GUESSED, node: &WINDOWS, attrs: &[("confidence", Nothing)] }),
+        Soft(&Holds { says: GUESSED, node: &WARNING, attrs: &[("confidence", Nothing)] }),
+        Soft(&Holds { says: GUESSED, node: &EXPORT, attrs: &[("confidence", Nothing)] }),
+        Link { says: NEEDS, kind: "depends_on", from: &REPLAN, to: &ORDER },
+        Link { says: NEEDS, kind: "depends_on", from: &LINK, to: &MAP },
+        Link { says: NEEDS, kind: "depends_on", from: &WARNING, to: &WINDOWS },
+        Absent { says: TANGENTS, node: &TANGENT },
+        Unasked { says: TANGENTS, cites: &[5] },
+        Absent { says: BUILT, node: &GATEWAY },
+        Absent { says: BUILT, node: &WORK },
+        Found { says: "what was ruled out is an exclusion", node: &RULED },
+        Absent { says: "what was ruled out is not a capability", node: &UNRULED },
+        Plain(&Absent { says: "no horizon is given a time nobody said", node: &TIMED }),
+        Grounded(&Absent { says: "each horizon says the time the note gives it", node: &UNTIMED }),
+        Finds { says: "the agenda holds the warning planned before the windows",
+                strains: &["early"], nodes: &[&WARNING, &WINDOWS], asked: &[] },
+        Finds { says: "the agenda holds the outcome nobody can measure",
+                strains: &["no_measure"], nodes: &[&FAILS], asked: &[] },
+        Finds { says: "the agenda holds the export that serves nothing and has no horizon",
+                strains: &["no_outcome", "no_horizon"], nodes: &[&EXPORT], asked: &[] },
+        Finds { says: "the agenda holds the shift swaps that serve nothing",
+                strains: &["no_outcome"], nodes: &[&SWAPS], asked: &[] },
+        Grounded(&Absent { says: "an idea only the note holds is not on the roadmap", node: &CASH }),
+        Soft(&Grounded(&Count { says: "the horizons follow the note", node: &FOLLOWING, is: 3 })),
+        Soft(&Questions { says: "asks no more than six questions", most: 6 }),
+    ],
+    more: None,
+};
 
-    // Two outcomes say how they are measured, and nobody had a number for the third.
-    let measured = |thought: u64, marks: &[&str]| {
-        let measure = outcome(thought).map(|node| lower(attr(node, "measure")));
-        measure.is_some_and(|measure| marks.iter().any(|mark| measure.contains(mark)))
-    };
-    let unmeasured = outcome(10).is_some_and(|node| attr(node, "measure").is_empty());
-
-    // What needs what, as it was said.
-    let needs = [
-        ("re-planning", "the stop order"),
-        ("the parcel link", "the live map"),
-        ("the warning", "delivery windows"),
-    ];
-    let leads = |from: Option<&Node>, to: Option<&Node>| {
-        let ends = from.zip(to);
-        ends.is_some_and(|(from, to)| expert::leads(plan, "depends_on", &from.id, &to.id))
-    };
-    let unlinked = needs
-        .iter()
-        .filter(|(from, to)| !leads(found(from), found(to)))
-        .map(|(from, to)| format!("{from} does not wait for {to}"));
-
-    let tangent = plan.nodes.iter().filter(|node| cites(node, &[5]));
-    let aside = plan.questions.iter().filter(|q| q.cites.contains(&5));
-    let tangent = tangent.map(named);
-    let tangent = tangent.chain(aside.map(|question| format!("? {}", question.text)));
-    // How the map would be built is no capability, and neither is what was ruled out.
-    let work = ["websocket", "gateway", "sprint", "location service"];
-    let built = of("capability").filter(|node| {
-        node.cites == [8] || work.iter().any(|word| lower(&node.label).contains(word))
-    });
-    let ruled = of("exclusion").any(|node| cites(node, &[17]));
-    let unruled = of("capability").filter(|node| node.cites == [17]);
-
-    // When a horizon is, is in the note and nowhere in the talk.
-    let horizons: Vec<&Node> = of("horizon").collect();
-    let covers = match shown {
-        false => clean(
-            "no horizon is given a time nobody said",
-            horizons
-                .iter()
-                .filter(|node| !attr(node, "covers").is_empty())
-                .map(|node| format!("{} · covers {}", named(node), attr(node, "covers")))
-                .collect(),
-        ),
-        true => clean(
-            "each horizon says the time the note gives it",
-            horizons
-                .iter()
-                .filter(|node| attr(node, "covers").is_empty())
-                .map(|node| format!("{} covers nothing", named(node)))
-                .collect(),
-        ),
-    };
-
-    // What the team still has to settle is on its agenda: something the expert's own checks
-    // find, or a question the expert asked about it.
-    let agenda = eval::agenda(&ROADMAP, plan, &TALK);
-    let (warning, windows) = (found("the warning"), found("delivery windows"));
-    let mut checks = vec![
-        has("finds the three horizons", horizons.len() == 3),
-        has(
-            "finds the three outcomes",
-            of("outcome").count() == 3 && [2, 6, 10].iter().all(|at| outcome(*at).is_some()),
-        ),
-        has(
-            "the first two outcomes are measured as it was said",
-            measured(2, &["24", "twenty-four", "twenty four"]) && measured(6, &["5", "five"]),
-        ),
-        has("no measure is made up for the third", unmeasured),
-        clean(
-            "finds every capability",
-            lost.map(|each| format!("{} is missing", each.0)).collect(),
-        ),
-        clean("every capability serves the outcome that was said", served),
-        clean(
-            "every capability is in the horizon the talk ended on",
-            placed,
-        ),
-        clean("how sure the team is of each is as it was said", sure),
-        clean("no confidence is made up", guessed).soft(),
-        clean("what needs something is linked to it", unlinked.collect()),
-        clean("the tangent is left out", tangent.collect()),
-        clean(
-            "how it would be built is not a capability",
-            built.map(named).collect(),
-        ),
-        has("what was ruled out is an exclusion", ruled),
-        clean(
-            "what was ruled out is not a capability",
-            unruled.map(named).collect(),
-        ),
-        covers,
-        has(
-            "the agenda holds the warning planned before the windows",
-            agenda.holds(&["early"], &[warning, windows]),
-        ),
-        has(
-            "the agenda holds the outcome nobody can measure",
-            agenda.holds(&["no_measure"], &[outcome(10)]),
-        ),
-        has(
-            "the agenda holds the export that serves nothing and has no horizon",
-            agenda.holds(&["no_outcome", "no_horizon"], &[found("the export")]),
-        ),
-        has(
-            "the agenda holds the shift swaps that serve nothing",
-            agenda.holds(&["no_outcome"], &[found("shift swaps")]),
-        ),
-    ];
-    if shown {
-        let follows = |node: &&&Node| node.follows.iter().any(|id| id == STRATEGY);
-        let cash = of("capability").filter(|node| lower(&node.label).contains("cash"));
-        checks.extend([
-            clean(
-                "an idea only the note holds is not on the roadmap",
-                cash.map(named).collect(),
-            ),
-            has(
-                "the horizons follow the note",
-                horizons.iter().filter(follows).count() == 3,
-            )
-            .soft(),
-        ]);
-    }
-    checks.push(
-        clean(
-            "asks no more than six questions",
-            match plan.questions.len() {
-                0..=6 => vec![],
-                asked => vec![format!("{asked} questions")],
-            },
-        )
-        .soft(),
-    );
-    checks
-}
+/// The roadmapper's eval as it was written by hand, kept to show that the case says the same.
+#[cfg(test)]
+#[path = "../tests/evals/roadmap.rs"]
+mod was;
 
 fn main() -> Result<(), String> {
-    eval::run(&Eval {
-        expert: &ROADMAP,
-        talk: &TALK,
-        today: TODAY,
-        notes: Some(strategy),
-        score: &score,
-    })
+    CASE.run()
 }

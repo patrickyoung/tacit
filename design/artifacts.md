@@ -543,15 +543,16 @@ View code is written once per layout family, not per expert.
 | Fishbone | One node at the head, a bone for each family, causes along the bones | Ishikawa diagram | Built |
 | Document | A node as a heading with its text under it | Brief, memo, report, specification | Built |
 | Matrix | A row for each node of some kinds, a column for each node of others, and cards where a card's row and its column meet, with links as arrows | Program board, product roadmap, any plan of who does what when | Built |
+| Cross | A row for each node of some kinds, a column for each node of others, and in a cell a letter for each kind of link from the row's node to the column's | RACI, DACI, what uses what | Built; no expert binds it yet |
 
 A fishbone is the tree drawn another way: new code, but no new structure. So were the
 board, the lanes, the document and the matrix. `workspace::canvas` already gives any sheet
 pan, zoom and fit.
 
 A family is two pieces of code. `src/output.rs` lays it out as plain values (`table`,
-`timeline`, `ticks`, `graph`, `board`, `lanes`, `fishbone`, `matrix`) and prints the exports
-(`markdown`, `pinned`, `laned`, `document`, `csv`). It is pure, and its tests need no
-window. `src/ui/artifact.rs` and `src/ui/artifact/board.rs` draw what those return.
+`timeline`, `ticks`, `graph`, `board`, `lanes`, `fishbone`, `matrix`, `cross`) and prints
+the exports (`markdown`, `pinned`, `laned`, `document`, `csv`). It is pure, and its tests
+need no window. `src/ui/artifact.rs` and `src/ui/artifact/board.rs` draw what those return.
 
 ### Bindings
 
@@ -564,9 +565,17 @@ pub enum Family {
     Outline,
     Table    { rows: &'static [&'static str], columns: &'static [&'static str] },
     Timeline { rows: &'static [&'static str], start: &'static str, end: &'static str, arrows: &'static str },
-    Graph    { boxes: &'static [&'static str], arrows: &'static str },
-    // Not in code yet: Board { cards, group }
+    Graph    { boxes: &'static [&'static str], arrows: &'static str },   // arrows may be `parent`
+    Matrix(Grid),
+    Cross    { rows: &'static [&'static str], columns: &'static [&'static str],
+               marks: &'static [(&'static str, &'static str)] },  // (link, letter)
+    // and Board, Lanes, Fishbone, Document
 }
+pub enum Axis { Above(&'static [&'static str]), Led { by: &'static str, to: &'static [&'static str] },
+                Kind, Holds { attr: &'static str, down: bool } }
+pub struct Grid { pub rows: Axis, pub columns: Axis, pub cards: &'static [&'static str],
+                  pub arrows: Option<&'static str>, pub load: Option<(&'static str, &'static str)>,
+                  pub groups: &'static [&'static str] }
 
 // One of the Planner's
 View { name: "Timeline", family: Family::Timeline {
@@ -574,6 +583,14 @@ View { name: "Timeline", family: Family::Timeline {
 // One of the process designer's
 View { name: "Flow", family: Family::Graph {
     boxes: &["trigger", "step", "decision", "outcome"], arrows: "then" } }
+// The goal setter's: a tree, each box led to by the one it sits under
+View { name: "Tree", family: Family::Graph {
+    boxes: &["objective", "key_result", "initiative"], arrows: artifact::PARENT } }
+// The increment planner's program board
+View { name: "Program board", family: Family::Matrix(Grid {
+    rows: Axis::Above(&["team"]), columns: Axis::Led { by: "lands_in", to: &["iteration"] },
+    cards: &["feature", "milestone"], arrows: Some("depends_on"),
+    load: Some(("size", "capacity")), ..Grid::BASE }) }
 ```
 
 A new expert needs bindings and no view code. A new family is written once, and every
@@ -585,7 +602,12 @@ Exports follow the families: Markdown prints the tree, and CSV prints the rows o
 or a timeline, or the boxes of a graph with what each leads to. `Expert::check` holds a
 binding to the vocabulary: its kinds, attributes and links must be defined, a timeline's
 `start` and `end` must read as days, and a graph's arrows must be a kind of link that can
-join two of its boxes. A family may ask more of a definition than can be checked: a
+join two of its boxes, or `parent` where a box kind can sit under another. A matrix's
+`Led` must lead a card to its kinds, a `Holds` must be held by every card and read as a
+level or one of a few words, the two sides may not both be `Kind`, a `load` needs rows
+that are nodes, and `groups` columns that are. A grid of links marks with at least one
+link, each once, each able to run from a row kind to a column kind, and each with a letter
+no other mark has. A family may ask more of a definition than can be checked: a
 timeline's arrows run from the node that waits to the one it waits for, and a graph's from
 a node to what follows it.
 
@@ -616,6 +638,8 @@ a node to what follows it.
   lane of its own. Of the boxes that tie for a place, one at an end of such an arrow
   stands last, on the side the arrow runs round, so it crosses no other. A long arrow
   passes each rank between in a place of its own, beside the boxes and never across one.
+  Bound to `parent`, the graph is a tree: each box is led to by the nearest box above it,
+  and its CSV says what each holds.
   What a link says of itself is written on its arrow: at a fork, the answer it is the way
   on for. A box names its kind where the graph draws several, in that kind's colour, which
   is its place in the definition. A node of the kinds drawn that no arrow joins to another
@@ -640,15 +664,30 @@ a node to what follows it.
 - **Document.** A node is a heading as deep as it sits, with its text as paragraphs under
   it, on a page of reading width. Its Markdown is the same document, with the open
   questions at its end.
-- **Matrix.** A card's row is the row node it sits under, however deep, and its column is
-  the node a link of the placing kind leads to; with two such links it lies in the later
-  column. Cards under no row node have a band of their own, first, and cards in no column
-  are listed under the grid. Where the definition names what a card weighs and what a row
-  can carry, a cell says the sum against the limit, in red when it is over. An arrow runs
-  from what is waited for to what waits, in gold where the one that waits lies in an
-  earlier column, which is said in words under the grid. A page too narrow for the columns
-  reads the cells one after another. Its CSV has a row for each card, with its row, its
-  column and what it waits for.
+- **Matrix.** Each side is an axis, and a card finds its line on it in one of four ways:
+  the nearest node above it of some kinds (`Above`), however deep; the node of some kinds
+  a link leads it to (`Led`), the later of two; its own kind (`Kind`), a line to each kind
+  of card in the order the grid names them; or what one attribute holds (`Holds`), a line
+  to each word it may hold, in their order or the other way about. A node heads its line
+  with what is known of it; a word heads it as a reader meets it ("Key result", "High").
+  Cards with no row have a band of their own, first, and cards in no column are listed
+  under the grid. Where the grid names kinds for `groups` and the columns are nodes, a run
+  of columns under the same node of those kinds is headed by it, over their own heads.
+  Where the grid names what a card weighs and what a row can carry, and the rows are
+  nodes, a cell says the sum against the limit, in red when it is over. An arrow runs from
+  what is waited for to what waits, in gold where the one that waits lies in an earlier
+  column, which is said in words under the grid. A page too narrow for the columns reads
+  the cells one after another, each named by its row, its run and its column. Its CSV has
+  a row for each card, with its row, its column and, where the grid draws arrows, what it
+  waits for.
+- **Grid of links.** A row for each node of the row kinds and a column for each node of the
+  column kinds, both in reading order, and in a cell the letter of each marked kind of link
+  that runs from the row's node to the column's, in the order the binding names them; a
+  cell with none reads "–". The table's drawing is shared: the same head, rows and press. A
+  key under the grid says what each letter stands for, and a marked link from no row or to
+  no column is said in words under it. A page too narrow for a column of 56 points to each
+  node lists each row's links under its name in words instead. Its CSV has a row for each
+  row and a column for each column, the letters of a cell apart by a space.
 - **Markdown** prints the whole artifact: the title, the open questions, then the tree as a
   nested list with each node's attributes and links. Text that would read as markup is
   escaped. The words a node rests on are not printed: the file carries what was made, not
@@ -667,8 +706,14 @@ a node to what follows it.
 ### The mind map
 
 The families draw the generic structure, and the map is a `Session`. A read-only adapter
-(themes to nodes, thoughts to nodes that cite themselves, relationships to links) would let
-every family draw the map with no change to how the map is stored. It is not in this plan.
+does the rest (`expert::map::read`, built with M1 of `design/one-engine.md`): the charter's
+focus is a node `subject` with the main branches under it, each theme a node `branch` under
+its parent, each thought a node `thought` under its branch (or at the top while it waits)
+citing what it rests on, each parked thought a node `aside` at the top, and the map's ties
+links `relates`. Nothing is stored and the map agent is unchanged. The map then has the
+shared exports (its outline as Markdown and its thoughts as CSV, saved from the end of the
+zoom controls), and every expert's brief shows it under ALONGSIDE once it holds a branch. The
+map sheet stays the map's own drawing.
 
 ## Uploads
 

@@ -25,6 +25,7 @@ pub mod critic;
 pub mod day;
 pub mod decision;
 pub mod increment;
+pub mod map;
 pub mod minutes;
 pub mod okrs;
 pub mod planner;
@@ -283,22 +284,75 @@ pub enum Family {
         bones: &'static str,
         causes: &'static str,
     },
-    /// A matrix: a row for each node of the kinds in `rows`, a column for each node of the
-    /// kinds in `columns`, and each node of the kinds in `cards` in the row it sits under and
-    /// the column a link of the kind `places` leads it to. The links of the kind `arrows` are
-    /// drawn between cards. Such a link runs from the card that waits to the one it waits for.
-    /// Where it names a `load`, each cell says what one attribute of its cards comes to,
-    /// against what another attribute of its row allows: both are whole numbers.
-    Matrix {
-        rows: &'static [&'static str],
-        columns: &'static [&'static str],
-        cards: &'static [&'static str],
-        places: &'static str,
-        arrows: &'static str,
-        load: Option<(&'static str, &'static str)>,
-    },
+    /// A matrix: a line across for each row and a line down for each column, as its grid
+    /// finds them, and each card where its row and its column meet.
+    Matrix(Grid),
     /// The tree as a document: a node is a heading, with its text under it.
     Document,
+    /// A grid of links: a row for each node of the kinds in `rows`, a column for each node of
+    /// the kinds in `columns`, and in a cell a mark for each kind of link in `marks` that runs
+    /// from the row's node to the column's, written as its letter: `(link, letter)`.
+    Cross {
+        rows: &'static [&'static str],
+        columns: &'static [&'static str],
+        marks: &'static [(&'static str, &'static str)],
+    },
+}
+/// How a card finds its line on one side of a matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    /// The nearest node above the card that is of these kinds: a line for each such node.
+    Above(&'static [&'static str]),
+    /// The node of these kinds that a link of this kind leads the card to: the last, of several.
+    /// A line for each node of those kinds.
+    Led {
+        by: &'static str,
+        to: &'static [&'static str],
+    },
+    /// The card's own kind: a line for each kind of card, in the order the grid names them.
+    Kind,
+    /// What one attribute of the card holds: a line for each word it may hold, in their
+    /// order, or the other way about where `down`.
+    Holds { attr: &'static str, down: bool },
+}
+/// What fills a matrix: how a card finds its row and its column, the kinds of its cards, the
+/// links drawn between cards, what a cell adds up, and what heads a run of columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    pub rows: Axis,
+    pub columns: Axis,
+    pub cards: &'static [&'static str],
+    /// The links drawn between cards. Such a link runs from the card that waits to the one
+    /// it waits for.
+    pub arrows: Option<&'static str>,
+    /// Where it names one, each cell says what one attribute of its cards comes to, against
+    /// what another attribute of its row allows: both are whole numbers. Its rows are nodes.
+    pub load: Option<(&'static str, &'static str)>,
+    /// Where the columns are nodes, the kinds whose nodes head a run of them: a column's group
+    /// is the nearest node above it of these kinds.
+    pub groups: &'static [&'static str],
+}
+impl Grid {
+    /// What a grid starts from: one says what it has, and `..Grid::BASE` says the rest.
+    pub const BASE: Grid = Grid {
+        rows: Axis::Kind,
+        columns: Axis::Kind,
+        cards: &[],
+        arrows: None,
+        load: None,
+        groups: &[],
+    };
+}
+impl Axis {
+    /// What its lines are of, as a heading names them: the kinds of their nodes, the
+    /// attribute, or the kind of a card.
+    pub fn names(&self) -> &[&'static str] {
+        match self {
+            Self::Above(kinds) | Self::Led { to: kinds, .. } => kinds,
+            Self::Kind => &["kind"],
+            Self::Holds { attr, .. } => std::slice::from_ref(attr),
+        }
+    }
 }
 /// One cell of a board: what it is called, the kinds it holds, and where it lies on the grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -513,6 +567,14 @@ impl Reads {
             Self::Span => "a number and a unit, as 3 days or 2-3 weeks".into(),
             Self::Count => "a whole number, as 8".into(),
             Self::One(words) => join(words.iter().map(|word| (*word).to_owned()).collect(), "or"),
+        }
+    }
+    /// The few words such a value may be, in their order: none, where it may be any.
+    pub fn words(self) -> &'static [&'static str] {
+        match self {
+            Self::Level => &["low", "medium", "high"],
+            Self::One(words) => words,
+            _ => &[],
         }
     }
     pub fn reads(self, value: &str) -> bool {
@@ -734,6 +796,101 @@ impl Expert {
         }
         Ok(())
     }
+    /// Whether a grid binds what this definition has: kinds and links it defines, a way for a
+    /// card to find a line on each side, and what a cell adds up counted where it is held.
+    fn lay(&self, view: &str, grid: &Grid) -> Result<(), String> {
+        let Grid {
+            rows,
+            columns,
+            cards,
+            arrows,
+            load,
+            groups,
+        } = grid;
+        let mut kinds = cards.iter().chain(*groups);
+        kinds.try_for_each(|name| self.known(name).map(|_| ()))?;
+        let link = |name: &str| {
+            let known = self.links.iter().any(|link| link.name == name);
+            known
+                .then_some(())
+                .ok_or(format!("There is no link {name}"))
+        };
+        let among = |ends: &[&str], kinds: &[&str]| ends.iter().any(|end| kinds.contains(end));
+        // A link of this kind runs from a card to a node of those kinds.
+        let joins = |name: &str, to: &[&str]| {
+            let mut named = self.links.iter().filter(|link| link.name == name);
+            named.any(|link| among(link.from, cards) && among(link.to, to))
+        };
+        for (axis, side) in [(rows, "row"), (columns, "column")] {
+            match axis {
+                Axis::Above(kinds) => {
+                    kinds
+                        .iter()
+                        .try_for_each(|name| self.known(name).map(|_| ()))?;
+                }
+                Axis::Led { by, to } => {
+                    to.iter()
+                        .try_for_each(|name| self.known(name).map(|_| ()))?;
+                    link(by)?;
+                    if !joins(by, to) {
+                        return Err(format!("The link {by} leads no card to a {side}"));
+                    }
+                }
+                Axis::Kind => {}
+                Axis::Holds { attr, .. } => {
+                    for card in *cards {
+                        let held = self.known(card)?.attr(attr);
+                        let Some(held) = held else {
+                            return Err(format!("In {view}, {} holds no {attr}", a(card)));
+                        };
+                        // A line for each word it may hold: so it holds one of a few.
+                        if held.reads.words().is_empty() {
+                            return Err(format!(
+                                "In {view}, {attr} is neither a level nor one of a few words"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let nodes = matches!(columns, Axis::Above(_) | Axis::Led { .. });
+        if !groups.is_empty() && !nodes {
+            return Err(format!(
+                "In {view}, columns that are not nodes are headed by nothing"
+            ));
+        }
+        if (rows, columns) == (&Axis::Kind, &Axis::Kind) {
+            return Err(format!(
+                "In {view}, the rows and the columns are both kinds"
+            ));
+        }
+        if let Some((sums, limit)) = load {
+            // What a cell adds up, and what it is held against, are counted on nodes.
+            let Axis::Above(heads) = rows else {
+                return Err(format!(
+                    "In {view}, a cell is held against a row that is not a node"
+                ));
+            };
+            let counted = |kinds: &[&str], name: &str| {
+                let held = |kind: &&Kind| kinds.contains(&kind.name);
+                let mut attrs = self.kinds.iter().filter(held).flat_map(|kind| kind.attrs);
+                attrs.any(|attr| attr.name == name && attr.reads == Reads::Count)
+            };
+            if !counted(cards, sums) {
+                return Err(format!("No card holds {sums} as a whole number"));
+            }
+            if !counted(heads, limit) {
+                return Err(format!("No row holds {limit} as a whole number"));
+            }
+        }
+        if let Some(arrows) = arrows {
+            link(arrows)?;
+            if !joins(arrows, cards) {
+                return Err(format!("The link {arrows} joins no two cards"));
+            }
+        }
+        Ok(())
+    }
     /// A definition is data, and this is its type check: every word it uses is one it
     /// defines, spelled as the journal spells words.
     pub fn check(&self) -> Result<(), String> {
@@ -801,6 +958,13 @@ impl Expert {
         }
         for each in self.links {
             word(each.name)?;
+            // A graph that names `parent` draws where nodes sit, so no link may be called so.
+            if each.name == artifact::PARENT {
+                return Err(format!(
+                    "{} names a part of every node, so no link can",
+                    each.name
+                ));
+            }
             let ends = each.from.iter().chain(each.to);
             ends.copied().try_for_each(kind)?;
         }
@@ -821,6 +985,27 @@ impl Expert {
                     day(start)?;
                     day(end)?;
                     link(arrows)?;
+                }
+                Family::Graph { boxes, arrows } if *arrows == artifact::PARENT => {
+                    boxes.iter().copied().try_for_each(kind)?;
+                    // A tree leads each box from the nearest box it sits under, however far
+                    // up: some box must be able to come to sit under another.
+                    let reaches = |name: &str| {
+                        let (mut at, mut seen) = (vec![name], BTreeSet::new());
+                        while let Some(name) = at.pop() {
+                            let Some(found) = self.kind(name).filter(|_| seen.insert(name)) else {
+                                continue;
+                            };
+                            if found.under.iter().any(|under| boxes.contains(under)) {
+                                return true;
+                            }
+                            at.extend(found.under);
+                        }
+                        false
+                    };
+                    if !boxes.iter().any(|name| reaches(name)) {
+                        return Err(format!("In {}, no box can sit under another", view.name));
+                    }
                 }
                 Family::Graph { boxes, arrows } => {
                     boxes.iter().copied().try_for_each(kind)?;
@@ -872,47 +1057,45 @@ impl Expert {
                         ));
                     }
                 }
-                Family::Matrix {
+                Family::Matrix(grid) => self.lay(view.name, grid)?,
+                Family::Document => {}
+                Family::Cross {
                     rows,
                     columns,
-                    cards,
-                    places,
-                    arrows,
-                    load,
+                    marks,
                 } => {
-                    let kinds = rows.iter().chain(*columns).chain(*cards);
-                    kinds.copied().try_for_each(kind)?;
-                    // What a cell adds up, and what it is held against, are counted.
-                    let counted = |kinds: &[&str], name: &str| {
-                        let held = |kind: &&Kind| kinds.contains(&kind.name);
-                        let mut attrs = self.kinds.iter().filter(held).flat_map(|kind| kind.attrs);
-                        attrs.any(|attr| attr.name == name && attr.reads == Reads::Count)
-                    };
-                    if let Some((sums, limit)) = load {
-                        if !counted(cards, sums) {
-                            return Err(format!("No card holds {sums} as a whole number"));
-                        }
-                        if !counted(rows, limit) {
-                            return Err(format!("No row holds {limit} as a whole number"));
-                        }
+                    rows.iter().copied().try_for_each(kind)?;
+                    columns.iter().copied().try_for_each(kind)?;
+                    let name = view.name;
+                    if marks.is_empty() {
+                        return Err(format!("In {name}, nothing marks a cell"));
                     }
-                    link(places)?;
-                    link(arrows)?;
-                    let among =
-                        |ends: &[&str], kinds: &[&str]| ends.iter().any(|end| kinds.contains(end));
-                    // A card is put in a column by a link, and an arrow joins two cards.
-                    let joins = |name: &str, to: &[&str]| {
-                        let mut named = self.links.iter().filter(|link| link.name == name);
-                        named.any(|link| among(link.from, cards) && among(link.to, to))
-                    };
-                    if !joins(places, columns) {
-                        return Err(format!("The link {places} leads no card to a column"));
-                    }
-                    if !joins(arrows, cards) {
-                        return Err(format!("The link {arrows} joins no two cards"));
+                    let (mut linked, mut written) = (BTreeSet::new(), BTreeSet::new());
+                    for (each, letter) in *marks {
+                        link(each)?;
+                        // A mark is drawn where a link runs from a row's node to a column's.
+                        let among = |ends: &[&str], kinds: &[&str]| {
+                            ends.iter().any(|end| kinds.contains(end))
+                        };
+                        let named = self.links.iter().filter(|link| link.name == *each);
+                        let mut runs = named.filter(|link| among(link.from, rows));
+                        if !runs.any(|link| among(link.to, columns)) {
+                            return Err(format!(
+                                "In {name}, the link {each} runs from no row to a column"
+                            ));
+                        }
+                        if letter.trim().is_empty() {
+                            return Err(format!("In {name}, the mark of {each} has no letter"));
+                        }
+                        if !linked.insert(each) {
+                            return Err(format!("In {name}, {each} is marked twice"));
+                        }
+                        // A reader tells the marks apart by their letters.
+                        if !written.insert(letter) {
+                            return Err(format!("In {name}, two marks are written {letter}"));
+                        }
                     }
                 }
-                Family::Document => {}
             }
         }
         if let Some((signer, sure)) = self.signs {
@@ -1619,6 +1802,234 @@ mod tests {
         let ends = "The link then joins no two boxes";
         assert_eq!(bound(&["trigger"], "then"), Err(ends.into()));
         assert_eq!(bound(&["outcome", "stage"], "then"), Err(ends.into()));
+    }
+    #[test]
+    fn a_tree_is_bound_to_boxes_that_can_sit_under_one_another() {
+        let bound = |boxes| {
+            let family = Family::Graph {
+                boxes,
+                arrows: artifact::PARENT,
+            };
+            let name = "Tree";
+            let views = Box::leak(Box::new([View { name, family }]));
+            Expert {
+                views,
+                ..okrs::OKRS
+            }
+            .check()
+        };
+        // The goal setter has no link at all: a tree asks for none.
+        assert!(okrs::OKRS.links.is_empty());
+        assert_eq!(bound(&["objective", "key_result", "initiative"]), Ok(()));
+        // An initiative sits under an objective by way of a key result that is not drawn.
+        assert_eq!(bound(&["objective", "initiative"]), Ok(()));
+        let alone = "In Tree, no box can sit under another";
+        assert_eq!(bound(&["objective"]), Err(alone.into()));
+        let kind = "There is no kind task; the kinds are objective, key_result and initiative";
+        assert_eq!(bound(&["objective", "task"]), Err(kind.into()));
+    }
+    #[test]
+    fn a_matrix_is_bound_to_axes_on_which_a_card_can_find_a_line() {
+        let laid = |expert: &Expert, grid: Grid| {
+            let family = Family::Matrix(grid);
+            let name = "Board";
+            let views = Box::leak(Box::new([View { name, family }]));
+            Expert { views, ..*expert }.check()
+        };
+        let board = Grid {
+            rows: Axis::Above(&["team"]),
+            columns: Axis::Led {
+                by: "lands_in",
+                to: &["iteration"],
+            },
+            cards: &["feature", "milestone"],
+            arrows: Some("depends_on"),
+            load: Some(("size", "capacity")),
+            ..Grid::BASE
+        };
+        let planned = |grid: Grid| laid(&increment::INCREMENT, grid);
+        assert_eq!(planned(board), Ok(()));
+        let squad = "There is no kind squad; the kinds are team, iteration, objective, feature, \
+            milestone and risk";
+        let rows = Axis::Above(&["squad"]);
+        assert_eq!(planned(Grid { rows, ..board }), Err(squad.into()));
+        let lands = |by, to| Axis::Led { by, to };
+        let unknown = "There is no link lands_on";
+        let columns = lands("lands_on", &["iteration"]);
+        assert_eq!(planned(Grid { columns, ..board }), Err(unknown.into()));
+        // A link that leads no card to the kinds of the line.
+        let none = "The link depends_on leads no card to a column";
+        let columns = lands("depends_on", &["iteration"]);
+        assert_eq!(planned(Grid { columns, ..board }), Err(none.into()));
+        let none = "The link lands_in leads no card to a row";
+        let rows = lands("lands_in", &["team"]);
+        let led = Grid {
+            rows,
+            load: None,
+            ..board
+        };
+        assert_eq!(planned(led), Err(none.into()));
+        // A kind to a line on both sides says nothing.
+        let kinds = Grid {
+            rows: Axis::Kind,
+            columns: Axis::Kind,
+            load: None,
+            ..board
+        };
+        let both = "In Board, the rows and the columns are both kinds";
+        assert_eq!(planned(kinds), Err(both.into()));
+        // A cell is held against what a row that is a node allows.
+        let held = "In Board, a cell is held against a row that is not a node";
+        let rows = Axis::Kind;
+        assert_eq!(planned(Grid { rows, ..board }), Err(held.into()));
+
+        // What an attribute holds: every card holds it, as one of a few words.
+        let heat = Grid {
+            rows: Axis::Holds {
+                attr: "impact",
+                down: true,
+            },
+            columns: Axis::Holds {
+                attr: "likelihood",
+                down: false,
+            },
+            cards: &["risk"],
+            ..Grid::BASE
+        };
+        let risks = |grid: Grid| laid(&risks::RISKS, grid);
+        assert_eq!(risks(heat), Ok(()));
+        let cards = &["risk", "action"];
+        let lacks = "In Board, an action holds no impact";
+        assert_eq!(risks(Grid { cards, ..heat }), Err(lacks.into()));
+        let owner = Axis::Holds {
+            attr: "owner",
+            down: false,
+        };
+        let any = "In Board, owner is neither a level nor one of a few words";
+        assert_eq!(
+            risks(Grid {
+                rows: owner,
+                ..heat
+            }),
+            Err(any.into())
+        );
+        // A response is one of four words, so it may be a line.
+        let response = Axis::Holds {
+            attr: "response",
+            down: false,
+        };
+        assert_eq!(
+            risks(Grid {
+                columns: response,
+                ..heat
+            }),
+            Ok(())
+        );
+        // A run of columns is headed by a node, so only columns that are nodes have runs.
+        let groups = &["team"];
+        let objectives = Grid {
+            columns: Axis::Above(&["objective"]),
+            groups,
+            load: None,
+            ..board
+        };
+        assert_eq!(planned(objectives), Ok(()));
+        let words = "In Board, columns that are not nodes are headed by nothing";
+        let columns = Axis::Kind;
+        let rows = Axis::Above(&["team"]);
+        let kinds = Grid {
+            rows,
+            columns,
+            groups,
+            load: None,
+            ..board
+        };
+        assert_eq!(planned(kinds), Err(words.into()));
+        let groups = &["squad"];
+        assert_eq!(planned(Grid { groups, ..board }), Err(squad.into()));
+    }
+    #[test]
+    fn a_grid_of_links_is_bound_to_links_that_run_from_a_row_to_a_column() {
+        type Marks = &'static [(&'static str, &'static str)];
+        let crossed = |expert: &Expert, rows, columns, marks: Marks| {
+            let family = Family::Cross {
+                rows,
+                columns,
+                marks,
+            };
+            let name = "Grid";
+            let views = Box::leak(Box::new([View { name, family }]));
+            Expert { views, ..*expert }.check()
+        };
+        let parts = |rows, columns, marks| crossed(&architect::ARCHITECT, rows, columns, marks);
+        let callers: &[&str] = &["component", "external"];
+        let called: &[&str] = &["component", "store"];
+        assert_eq!(parts(callers, called, &[("uses", "U")]), Ok(()));
+        let kind = "There is no kind service; the kinds are system, component, store, external \
+            and constraint";
+        assert_eq!(
+            parts(&["service"], called, &[("uses", "U")]),
+            Err(kind.into())
+        );
+        assert_eq!(
+            parts(callers, &["service"], &[("uses", "U")]),
+            Err(kind.into())
+        );
+        let unknown = "There is no link calls";
+        assert_eq!(
+            parts(callers, called, &[("calls", "C")]),
+            Err(unknown.into())
+        );
+        // Nothing uses anything from a store, and nothing uses a constraint.
+        let never = "In Grid, the link uses runs from no row to a column";
+        assert_eq!(
+            parts(&["store"], called, &[("uses", "U")]),
+            Err(never.into())
+        );
+        assert_eq!(
+            parts(callers, &["constraint"], &[("uses", "U")]),
+            Err(never.into())
+        );
+        let none = "In Grid, nothing marks a cell";
+        assert_eq!(parts(callers, called, &[]), Err(none.into()));
+        // A mark is told apart by its letter, so no two share one.
+        let planned = |marks| {
+            let rows: &[&str] = &["feature"];
+            let columns: &[&str] = &["feature", "iteration"];
+            crossed(&increment::INCREMENT, rows, columns, marks)
+        };
+        assert_eq!(planned(&[("lands_in", "L"), ("depends_on", "D")]), Ok(()));
+        let twice = "In Grid, two marks are written L";
+        assert_eq!(
+            planned(&[("lands_in", "L"), ("depends_on", "L")]),
+            Err(twice.into())
+        );
+        let again = "In Grid, lands_in is marked twice";
+        assert_eq!(
+            planned(&[("lands_in", "L"), ("lands_in", "M")]),
+            Err(again.into())
+        );
+        let blank = "In Grid, the mark of lands_in has no letter";
+        assert_eq!(planned(&[("lands_in", " ")]), Err(blank.into()));
+    }
+    #[test]
+    fn no_link_is_named_as_the_place_a_node_sits() {
+        let placed = LinkKind {
+            name: artifact::PARENT,
+            says: "The first sits under the second.",
+            from: &["capability"],
+            to: &["horizon"],
+            loops: false,
+        };
+        let copy = |link: &LinkKind| LinkKind { ..*link };
+        let mut links: Vec<LinkKind> = roadmap::ROADMAP.links.iter().map(copy).collect();
+        links.push(placed);
+        let named = Expert {
+            links: links.leak(),
+            ..roadmap::ROADMAP
+        };
+        let parent = "parent names a part of every node, so no link can";
+        assert_eq!(named.check(), Err(parent.into()));
     }
     #[test]
     fn a_rule_is_held_to_kinds_that_could_meet_it() {

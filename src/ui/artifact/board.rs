@@ -4,7 +4,7 @@
 //! [`tacit::output`] lays out, by code that knows a family of layout and no expert.
 use super::*;
 use tacit::expert::Cell;
-use tacit::output::{Board, Fishbone, Lanes, Matrix, Tile};
+use tacit::output::{Board, Fishbone, Head, Lanes, Matrix, Tile};
 
 /// The inks of a view's parts, in the order its expert binds them: the first cell of a board,
 /// the first kind of card in a lane and the first bone of a fishbone are green, the second
@@ -430,6 +430,24 @@ fn tag(page: &Page, node: &Node, wide: f32) -> El {
         .child(known)
 }
 
+/// What heads a row or a column of a matrix: a node as `named` draws it, or a word, which is
+/// its name alone and nothing to press.
+fn headed(page: &Page, key: String, head: Head, shell: El, long: bool) -> El {
+    let node = match head {
+        Head::Node(node) => node,
+        Head::Word(_) => {
+            let name = head.name();
+            let name = text(&name)
+                .font(TextStyle::new(13.0, 600.0))
+                .color(INK)
+                .wrap()
+                .max_lines(if long { 3 } else { 2 })
+                .help_when_truncated(name.as_str());
+            return shell.key(key).child(name);
+        }
+    };
+    named(page, key, node, shell, long)
+}
 /// What names a row or a column of a matrix: what it is called, and what is known of it, a
 /// fact to a line where `long` is not set and to two lines where it is.
 fn named(page: &Page, key: String, node: &Node, shell: El, long: bool) -> El {
@@ -459,10 +477,15 @@ fn named(page: &Page, key: String, node: &Node, shell: El, long: bool) -> El {
 /// How tall the name of a row wants to stand in a column `wide`: its name in three lines at
 /// most and each fact in two, guessed from how many letters a line holds. A row whose cards
 /// stand lower than that is drawn that tall, so that a row named by a sentence reads whole.
-fn stands(page: &Page, node: &Node, wide: f32) -> f32 {
+fn stands(page: &Page, head: Head, wide: f32) -> f32 {
     let lines = |letters: usize, each: f32, most: usize| {
         let held = ((wide - 20.0) / each).max(1.0);
         ((letters as f32 / held).ceil() as usize).clamp(1, most) as f32
+    };
+    // A word is a name alone.
+    let node = match head {
+        Head::Node(node) => node,
+        Head::Word(_) => return lines(head.name().chars().count(), 7.6, 3) * 17.0,
     };
     let facts = facts(page, node);
     let known: f32 = facts
@@ -482,10 +505,11 @@ fn stands(page: &Page, node: &Node, wide: f32) -> f32 {
 /// that is waited for and runs along the streets between columns, and over the card it comes
 /// to, into the card that waits: so it crosses no card. `None` where there is no column to
 /// draw, or the page is too narrow for them.
-fn grid(page: &Page, matrix: &Matrix, load: Option<(&str, &str)>, width: f32) -> Option<El> {
+fn grid(page: &Page, matrix: &Matrix, width: f32) -> Option<El> {
+    let load = matrix.grid.load;
     let count = matrix.columns.len();
-    let headed = matrix.rows.iter().any(|band| band.head.is_some());
-    let names = match headed {
+    let labelled = matrix.rows.iter().any(|band| band.head.is_some());
+    let names = match labelled {
         true => (width * 0.16).clamp(104.0, 176.0),
         false => 0.0,
     };
@@ -501,8 +525,25 @@ fn grid(page: &Page, matrix: &Matrix, load: Option<(&str, &str)>, width: f32) ->
     let mut heads = row().pl(names + ALLEY).gap(ALLEY).items_end();
     for column in &matrix.columns {
         let shell = col().w(wide).px(10.0).py(6.0);
-        let key = format!("column-{}", column.id);
-        heads = heads.child(named(page, key, column, shell, false));
+        let key = format!("column-{}", column.id());
+        heads = heads.child(headed(page, key, *column, shell, false));
+    }
+    // A run of columns under one node is headed by it, over their own heads.
+    let mut runs = row().pl(names + ALLEY).gap(ALLEY).items_end();
+    for (head, long) in &matrix.groups {
+        let span = *long as f32 * wide + (*long - 1) as f32 * ALLEY;
+        runs = runs.child(match head {
+            Some(head) => {
+                let shell = col()
+                    .w(span)
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(10.0)
+                    .fill(kit::wash(0.6));
+                named(page, format!("group-{}", head.id), head, shell, false)
+            }
+            None => el().w(span),
+        });
     }
     let strip = if load.is_some() { SUM } else { 0.0 };
     let mut bands = el();
@@ -518,29 +559,34 @@ fn grid(page: &Page, matrix: &Matrix, load: Option<(&str, &str)>, width: f32) ->
         bands = bands.child(paper.absolute(0.0, top));
         if let Some(head) = band.head {
             let shell = col().size(names, high).px(10.0).py(EDGE);
-            let head = named(page, format!("row-{}", head.id), head, shell, true);
+            let head = headed(page, format!("row-{}", head.id()), head, shell, true);
             bands = bands.child(head.absolute(0.0, top));
-        } else if headed {
+        } else if labelled {
             // Cards that are in no row have a band of their own, which says so.
-            let none = match matrix.kinds[0] {
-                [only] => format!("NO {}", only.to_uppercase()),
+            let none = match matrix.grid.rows.names() {
+                [only] => format!("NO {}", words(only).to_uppercase()),
                 _ => "NO ROW".to_owned(),
             };
             let none = kit::eyebrow(none, MUTED).key("row-none");
             bands = bands.child(none.absolute(10.0, top + EDGE + 2.0));
         }
         for (at, cell) in band.cells.iter().enumerate() {
-            // What the cell comes to, in the other ink once it is more than its row allows.
+            // What the cell comes to, in the other ink once it is more than its row allows. A
+            // row that is no node allows nothing.
             let held = load.and_then(|(sums, _)| band.load(at, sums));
-            if let (Some(held), Some((_, limit)), Some(head)) = (held, load, band.head) {
+            let head = band.head.and_then(Head::node);
+            if let (Some(held), Some((_, limit)), Some(head)) = (held, load, head) {
                 let allowed = head.attrs.get(limit).and_then(|value| expert::count(value));
                 let (says, ink) = match allowed {
                     Some(allowed) if held > allowed => (format!("{held} of {allowed}"), RED),
                     Some(allowed) => (format!("{held} of {allowed}"), MUTED),
                     None => (held.to_string(), MUTED),
                 };
-                let says = kit::caption(says, 11.0, 600.0, ink)
-                    .key(format!("load-{}-{}", head.id, matrix.columns[at].id));
+                let says = kit::caption(says, 11.0, 600.0, ink).key(format!(
+                    "load-{}-{}",
+                    head.id,
+                    matrix.columns[at].id()
+                ));
                 bands = bands.child(says.absolute(left(at) + 10.0, top + EDGE));
             }
             for (slot, card) in cell.iter().enumerate() {
@@ -600,25 +646,17 @@ fn grid(page: &Page, matrix: &Matrix, load: Option<(&str, &str)>, width: f32) ->
         .absolute(0.0, 0.0)
         .inert();
     let bands = bands.size(across, tall).child(threads);
-    Some(
-        col()
-            .key("matrix")
-            .w(across)
-            .gap(4.0)
-            .child(heads)
-            .child(bands),
-    )
+    let mut drawn = col().key("matrix").w(across).gap(4.0);
+    if !matrix.groups.is_empty() {
+        drawn = drawn.child(runs);
+    }
+    Some(drawn.child(heads).child(bands))
 }
 
 /// The artifact as a matrix: a row for each node of its row kinds, a column for each of its
 /// column kinds, and the cards where they meet. Under it, in words, what a thread in the other
 /// ink means, the cards that are in no column, and the links it cannot draw.
-pub(super) fn matrix(
-    page: &Page,
-    matrix: &Matrix,
-    load: Option<(&str, &str)>,
-    mut sheet: El,
-) -> El {
+pub(super) fn matrix(page: &Page, matrix: &Matrix, mut sheet: El) -> El {
     let held = || {
         matrix
             .rows
@@ -628,18 +666,29 @@ pub(super) fn matrix(
     if matrix.columns.is_empty() && matrix.loose.is_empty() {
         return sheet.child(nothing("matrix-empty"));
     }
-    match grid(page, matrix, load, room(page)) {
+    match grid(page, matrix, room(page)) {
         Some(grid) => sheet = sheet.child(grid.mt(10.0).ml(8.0)),
         // A page too narrow for the columns reads the cells one after another.
         None => {
+            // Each column's run, where the columns are headed in runs.
+            let runs = matrix.groups.iter();
+            let over: Vec<Option<&Node>> =
+                runs.flat_map(|(head, long)| vec![*head; *long]).collect();
             for band in &matrix.rows {
                 for (column, cell) in matrix.columns.iter().zip(&band.cells) {
                     if cell.is_empty() {
                         continue;
                     }
+                    // A page too narrow for the columns names the run before the column.
+                    let at = matrix.columns.iter().position(|each| each == column);
+                    let run = at.and_then(|at| over.get(at).copied().flatten());
+                    let column = match run {
+                        Some(run) => format!("{} · {}", run.label, column.name()),
+                        None => column.name(),
+                    };
                     let over = match band.head {
-                        Some(head) => format!("{} · {}", head.label, column.label),
-                        None => column.label.clone(),
+                        Some(head) => format!("{} · {column}", head.name()),
+                        None => column,
                     };
                     sheet = sheet.child(heading(&over.to_uppercase()));
                     for card in cell {
@@ -653,7 +702,7 @@ pub(super) fn matrix(
     let early = matrix.threads.iter().filter(|thread| thread.early);
     let early = early.map(|thread| {
         let (waits, waited) = (thread.to, thread.from);
-        let link = words(matrix.link);
+        let link = words(matrix.grid.arrows.unwrap_or_default());
         let line = format!(
             "{} comes before {}, which it {link}",
             waits.label, waited.label
@@ -671,8 +720,11 @@ pub(super) fn matrix(
     }
     // A card cannot grow, so what a picked one rests on is read under the matrix.
     let heads = matrix.rows.iter().filter_map(|band| band.head);
+    let heads = heads.chain(matrix.columns.iter().copied());
+    let runs = matrix.groups.iter().filter_map(|(head, _)| *head);
     let drawn = heads
-        .chain(matrix.columns.iter().copied())
+        .filter_map(Head::node)
+        .chain(runs)
         .chain(held().copied());
     for picked in drawn.filter(|node| page.picked == Some(node.id.as_str())) {
         sheet = sheet.child(node(page, 0, picked, None).mt(8.0));
@@ -683,8 +735,8 @@ pub(super) fn matrix(
     if matrix.loose.is_empty() && slack.is_empty() {
         return sheet;
     }
-    let column = match matrix.kinds[1] {
-        [only] => only.to_uppercase(),
+    let column = match matrix.grid.columns.names() {
+        [only] => words(only).to_uppercase(),
         _ => "COLUMN".to_owned(),
     };
     sheet = sheet.child(heading(&format!("IN NO {column}")));

@@ -1,0 +1,18 @@
+{
+  "title": "Meetings",
+  "talk": [
+    ["We spend too long in meetings.", "Meetings run long"],
+    ["We could collect updates beforehand so that time is used for decisions.", "Updates beforehand"]
+  ],
+  "ops": [
+    {"op": "title", "title": "Make room for meaningful work"},
+    {"op": "add", "id": "subject", "kind": "subject", "label": "Making room for meaningful work", "attrs": {"principle": "What crowds the week, then what would give the time back"}},
+    {"op": "add", "id": "load", "kind": "branch", "parent": "subject", "label": "Meeting load"},
+    {"op": "add", "id": "preparation", "kind": "branch", "parent": "subject", "label": "Preparation"},
+    {"op": "add", "id": "t14", "kind": "thought", "parent": "load", "label": "Meetings run long", "body": "We spend too long in meetings.", "attrs": {"role": "observation"}, "cites": [14]},
+    {"op": "add", "id": "t15", "kind": "thought", "parent": "preparation", "label": "Updates beforehand", "body": "We could collect updates beforehand so that time is used for decisions.", "attrs": {"role": "possibility"}, "cites": [15]},
+    {"op": "link", "from": "t15", "to": "t14", "kind": "relates", "label": "frees the time"}
+  ],
+  "note": "Read the map as it stands: its subject, two branches and the thought on each.",
+  "spent": "No model was asked"
+}

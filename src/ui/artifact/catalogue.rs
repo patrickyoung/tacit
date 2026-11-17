@@ -187,7 +187,7 @@ fn sketch(family: &Family, w: f32, ink: Color) -> Shape {
                 }
             }
         }
-        Family::Matrix { .. } => {
+        Family::Matrix(_) => {
             let (names, rows, columns) = (wide * 0.14, 3, 4);
             let cell = [(wide - names) / columns as f32, tall / rows as f32];
             for row in 0..rows {
@@ -213,6 +213,27 @@ fn sketch(family: &Family, w: f32, ink: Color) -> Shape {
                 let turn = a[0] + size[0] + 5.0;
                 let thread = vec![[a[0] + size[0], ay], [turn, ay], [turn, by], [b[0], by]];
                 shape = shape.stroke(thread, 1.25, ink);
+            }
+        }
+        Family::Cross { .. } => {
+            // A name to each row, a head to each column, and a letter's mark in some cells.
+            let (names, rows, columns) = (wide * 0.3, 4, 5);
+            let cell = [(wide - names) / columns as f32, tall / (rows + 1) as f32];
+            for column in 0..columns {
+                let x = pad + names + column as f32 * cell[0];
+                let head = [cell[0] - 6.0, cell[1] - 6.0];
+                shape = block(shape, [x + 3.0, pad + 2.0], head, ink.alpha(0.3));
+            }
+            for row in 1..=rows {
+                let y = pad + row as f32 * cell[1];
+                shape = shape.stroke(vec![[pad, y], [pad + wide, y]], 1.0, faint);
+                shape = block(shape, [pad, y + 3.0], [names - 8.0, cell[1] - 6.0], faint);
+            }
+            let mark = cell[1] - 8.0;
+            for (column, row) in [(0, 1), (1, 1), (2, 2), (1, 3), (4, 3), (3, 4)] {
+                let x = pad + names + column as f32 * cell[0] + (cell[0] - mark) / 2.0;
+                let y = pad + row as f32 * cell[1] + 4.0;
+                shape = tile(shape, [x, y], [mark, mark], ink);
             }
         }
         Family::Document => {

@@ -1,0 +1,114 @@
+{
+  "expert": "goal-setter",
+  "title": "Next Quarter OKRs",
+  "nodes": [
+    {
+      "id": "customer-self-service",
+      "kind": "objective",
+      "label": "New customers get going without our help",
+      "attrs": {
+        "owner": "Dana"
+      },
+      "cites": [
+        2
+      ]
+    },
+    {
+      "id": "first-week-activation",
+      "kind": "key_result",
+      "label": "Activation in the first week",
+      "attrs": {
+        "confidence": "high",
+        "from": "30 percent",
+        "owner": "Dana",
+        "to": "45 percent"
+      },
+      "parent": "customer-self-service",
+      "cites": [
+        3,
+        11
+      ]
+    },
+    {
+      "id": "setup-checklist",
+      "kind": "initiative",
+      "label": "Rebuild the setup checklist",
+      "parent": "first-week-activation",
+      "cites": [
+        9
+      ]
+    },
+    {
+      "id": "support-tickets",
+      "kind": "key_result",
+      "label": "Support tickets per new account",
+      "attrs": {
+        "from": "4 tickets per new account",
+        "owner": "Omar",
+        "to": "2 tickets per new account"
+      },
+      "parent": "customer-self-service",
+      "cites": [
+        4
+      ]
+    },
+    {
+      "id": "agency-default-choice",
+      "kind": "objective",
+      "label": "Become the default choice for agencies",
+      "attrs": {
+        "owner": "Priya"
+      },
+      "cites": [
+        6
+      ]
+    },
+    {
+      "id": "agency-accounts",
+      "kind": "key_result",
+      "label": "Agency accounts",
+      "attrs": {
+        "confidence": "low",
+        "from": "12 agency accounts",
+        "owner": "Priya",
+        "to": "40 agency accounts"
+      },
+      "parent": "agency-default-choice",
+      "cites": [
+        7
+      ]
+    },
+    {
+      "id": "website-redesign",
+      "kind": "initiative",
+      "label": "Redo the website",
+      "cites": [
+        10
+      ]
+    }
+  ],
+  "links": [],
+  "questions": [
+    {
+      "id": "agency-referrals-measure",
+      "about": [
+        "agency-default-choice"
+      ],
+      "text": "How should agency referrals be measured, what are the baseline and target, and who owns the result?",
+      "cites": [
+        8
+      ]
+    },
+    {
+      "id": "website-result",
+      "about": [
+        "website-redesign"
+      ],
+      "text": "Which key result is the website redo intended to move?",
+      "cites": [
+        10
+      ]
+    }
+  ],
+  "seen": 13
+}

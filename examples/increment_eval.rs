@@ -364,7 +364,7 @@ fn main() -> Result<(), String> {
         expert: &INCREMENT,
         talk: &TALK,
         today: TODAY,
-        notes: Some(train),
+        notes: Some(train()),
         score: &score,
     })
 }

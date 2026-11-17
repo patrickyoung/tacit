@@ -146,13 +146,16 @@ fn remark(out: &mut String, remark: &Remark) {
 /// artifact by what it is and its title, then its nodes as an outline of kind, label,
 /// attributes and the thoughts cited. No ids: another expert's node is nothing to link to. The
 /// section has a size, shared out evenly, and an artifact too long for its share says how much
-/// more it holds. Empty when nothing else is built.
+/// more it holds. Empty when nothing else is built. The map read as an artifact
+/// (`super::map::read`) is one of them where it is handed in, though nobody builds it.
 pub fn alongside(expert: &Expert, others: &[Arc<Artifact>]) -> String {
     let made = |other: &&Arc<Artifact>| other.expert != expert.id && !other.nodes.is_empty();
+    let map = &super::map::MAP;
+    let keeper = |id: &str| super::find(id).or((id == map.id).then_some(map));
     let others: Vec<(&Expert, &Artifact)> = others
         .iter()
         .filter(made)
-        .filter_map(|other| Some((super::find(&other.expert)?, other.as_ref())))
+        .filter_map(|other| Some((keeper(&other.expert)?, other.as_ref())))
         .collect();
     if others.is_empty() {
         return String::new();

@@ -3,12 +3,12 @@
 //! lands in, what waits on another team, and what was done about each risk. A definition
 //! only: the loop that runs it is `super::turn`.
 use super::{
-    Attr, Demo, Expert, Family, Finding, Kind, LinkKind, Reads, View, ahead, asked, count, finding,
-    ids, of,
+    Attr, Axis, Demo, Expert, Family, Finding, Grid, Kind, LinkKind, Reads, View, ahead, asked,
+    count, finding, ids, of,
 };
 use crate::artifact::{Artifact, Node};
 use crate::model::Session;
-use crate::output;
+use crate::output::{self, Head};
 
 const CAPACITY: Attr = Attr {
     name: "capacity",
@@ -127,21 +127,23 @@ const LINKS: &[LinkKind] = &[
         loops: false,
     },
 ];
-/// What the program board is made of: a row to a team, a column to an iteration.
-const ROWS: &[&str] = &["team"];
-const COLUMNS: &[&str] = &["iteration"];
-const CARDS: &[&str] = &["feature", "milestone"];
+/// What the program board is made of: a row to the team a card sits under, a column to the
+/// iteration it lands in.
+const GRID: Grid = Grid {
+    rows: Axis::Above(&["team"]),
+    columns: Axis::Led {
+        by: "lands_in",
+        to: &["iteration"],
+    },
+    cards: &["feature", "milestone"],
+    arrows: Some("depends_on"),
+    load: Some(("size", "capacity")),
+    ..Grid::BASE
+};
 const VIEWS: &[View] = &[
     View {
         name: "Program board",
-        family: Family::Matrix {
-            rows: ROWS,
-            columns: COLUMNS,
-            cards: CARDS,
-            places: "lands_in",
-            arrows: "depends_on",
-            load: Some(("size", "capacity")),
-        },
+        family: Family::Matrix(GRID),
     },
     View {
         name: "Objectives",
@@ -220,7 +222,7 @@ fn team<'a>(artifact: &'a Artifact, node: &'a Node) -> Option<&'a Node> {
 /// nobody owns, an objective no feature serves, a team that has not voted and one that voted
 /// low. Whatever a question already asks about is the room's to answer and is not found again.
 fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
-    let board = output::matrix(artifact, [ROWS, COLUMNS, CARDS], "lands_in", "depends_on");
+    let board = output::matrix(&INCREMENT, artifact, &GRID);
     let open = |node: &Node| !asked(artifact, node);
     let number = |node: &Node, name: &str| node.attrs.get(name).and_then(|value| count(value));
     let feature = |node: &&Node| node.kind == "feature";
@@ -229,7 +231,7 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
     let (mut over, mut loads) = (vec![], vec![]);
     let mut unsized_: Vec<&Node> = vec![];
     for band in &board.rows {
-        let Some(team) = band.head else {
+        let Some(team) = band.head.and_then(Head::node) else {
             continue;
         };
         let Some(capacity) = number(team, "capacity") else {
@@ -244,7 +246,8 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
                 over.extend(ids(features()));
                 loads.push(format!(
                     "{} has {load} of {capacity} in {}",
-                    team.label, iteration.label
+                    team.label,
+                    iteration.name()
                 ));
             }
         }

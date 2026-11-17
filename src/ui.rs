@@ -6835,6 +6835,101 @@ mod tests {
         assert_eq!(rt.state.status, "Saved again.csv");
         assert_eq!(rt.state.projection, before);
     }
+    #[test]
+    fn a_grid_of_links_reads_as_letters_where_it_fits_and_in_words_where_not() {
+        use tacit::expert::architect::ARCHITECT;
+        use tacit::expert::{Expert, Family, View};
+        // The architect's parts, bound for this test to a grid of what uses what.
+        let crossed = |columns: &'static [&'static str]| -> &'static Expert {
+            let family = Family::Cross {
+                rows: &["component"],
+                columns,
+                marks: &[("uses", "U")],
+            };
+            let views = Box::leak(Box::new([View {
+                name: "Calls",
+                family,
+            }]));
+            Box::leak(Box::new(Expert { views, ..ARCHITECT }))
+        };
+        let drawn = |expert: &'static Expert| {
+            let mut rt = runtime((1280.0, 900.0));
+            rt.state = State::shown(expert);
+            rt.invalidate();
+            rt.frame(0.1);
+            rt.frame(0.2);
+            rt
+        };
+        // Five columns fit: a letter where a part uses a store or a service outside, a key to
+        // the letter, and what joins two parts said under the grid.
+        let rt = drawn(crossed(&["store", "external"]));
+        assert!(reads(&rt, "cross-head", "Postgres") && reads(&rt, "cross-head", "Courier API"));
+        assert!(reads(&rt, "row-orders", "U") && reads(&rt, "row-orders", "–"));
+        assert!(rt.find("cross-key").is_some() && shows(&rt, "U uses"));
+        assert!(shows(&rt, "Web app uses API gateway"));
+        assert!(rt.find("row-postgres").is_none());
+        // Ten do not: each row says what it uses in words, and there are no letters to key.
+        let rt = drawn(crossed(&["component", "store", "external"]));
+        assert!(reads(&rt, "row-orders", "uses Postgres"));
+        assert!(reads(&rt, "row-gateway", "uses Orders service"));
+        assert!(!reads(&rt, "cross-head", "Postgres"));
+        assert!(rt.find("cross-key").is_none());
+        assert!(!shows(&rt, "NOT IN THE GRID"));
+    }
+    #[test]
+    fn the_map_is_saved_as_markdown_or_as_its_thoughts_in_csv() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = runtime((1280.0, 860.0));
+        rt.state = State::mapped_demo();
+        rt.invalidate();
+        rt.frame(0.1);
+        rt.frame(0.2);
+        let before = rt.state.projection.clone();
+        let map = tacit::expert::map::read(&rt.state.projection.session);
+        let expert = &tacit::expert::map::MAP;
+
+        // The map is offered as Markdown or as CSV, under its title.
+        click(&mut rt, "export-map");
+        let (kind, options) = rt.file_dialog().unwrap();
+        assert_eq!(kind, rune::FileDialogKind::Save);
+        assert_eq!(options.title, "Save the mind map");
+        assert_eq!(
+            options.file_name.as_deref(),
+            Some("Make room for meaningful work.md")
+        );
+        let filter = |name: &str, ending: &str| (name.to_owned(), vec![ending.to_owned()]);
+        assert_eq!(
+            options.filters,
+            [filter("Markdown", "md"), filter("CSV", "csv")]
+        );
+        // A name with no ending is the whole map as Markdown, as the outline prints it.
+        rt.resolve_file_dialog(Some(dir.path().join("map")))
+            .unwrap();
+        rt.frame(1.0);
+        assert_eq!(rt.state.status, "Saved map.md");
+        let saved = std::fs::read_to_string(dir.path().join("map.md")).unwrap();
+        assert_eq!(
+            saved,
+            tacit::output::print(expert, &map, &expert.views[0], None)
+        );
+        assert!(saved.starts_with("# Make room for meaningful work\n\n## Map\n\n"));
+        assert!(
+            saved.contains("\n  - **Branch:** Meeting load\n"),
+            "{saved}"
+        );
+        // A name ending in .csv is its thoughts, a row to each, as the table prints them.
+        click(&mut rt, "export-map");
+        rt.resolve_file_dialog(Some(dir.path().join("thoughts.csv")))
+            .unwrap();
+        rt.frame(1.0);
+        assert_eq!(rt.state.status, "Saved thoughts.csv");
+        let saved = std::fs::read_to_string(dir.path().join("thoughts.csv")).unwrap();
+        let table = tacit::output::print(expert, &map, &expert.views[1], None);
+        assert_eq!(saved, format!("\u{feff}{table}"));
+        assert!(saved.starts_with("\u{feff}Thought,Under,Role,Speaker\r\n"));
+        // Saving reads the map and changes nothing.
+        assert_eq!(rt.state.projection, before);
+    }
     /// Where the page an artifact is read on stands, in a window this wide. The page scrolls
     /// one way only, so it must keep to the window: what is too wide for it could not be
     /// scrolled to, it would push the page past the window's edge.

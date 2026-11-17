@@ -6,11 +6,13 @@ use tacit::artifact::{self, Artifact, Link, Node, Op, Question};
 use tacit::expert::cause::CAUSE;
 use tacit::expert::decision::DECISION;
 use tacit::expert::increment::INCREMENT;
+use tacit::expert::okrs::OKRS;
 use tacit::expert::planner::PLANNER;
 use tacit::expert::process::DESIGNER;
+use tacit::expert::risks::RISKS;
 use tacit::expert::swot::SWOT;
 use tacit::expert::writer::WRITER;
-use tacit::expert::{self, Cell, Expert, Family, View, day};
+use tacit::expert::{self, Axis, Cell, Expert, Family, Grid, View, day};
 use tacit::knowledge::{Library, Note};
 use tacit::output::{
     self, Arrow, Flow, Format, Place, Tick, Tile, csv, graph, markdown, table, ticks, timeline,
@@ -1294,6 +1296,91 @@ fn a_graph_prints_every_node_with_what_it_leads_to() {
     );
 }
 
+/// Two objectives, three key results, work under one of them and work that serves none.
+fn goals() -> Artifact {
+    kept(
+        &OKRS,
+        &[
+            add("onboarding", "objective", "Onboarding", None, &[1]),
+            add(
+                "activation",
+                "key_result",
+                "Activation",
+                Some("onboarding"),
+                &[1],
+            ),
+            add(
+                "invoice",
+                "key_result",
+                "First invoice",
+                Some("onboarding"),
+                &[1],
+            ),
+            add("wizard", "initiative", "Wizard", Some("activation"), &[1]),
+            add("accountants", "objective", "Accountants", None, &[1]),
+            add(
+                "signups",
+                "key_result",
+                "Sign-ups",
+                Some("accountants"),
+                &[1],
+            ),
+            add("webinars", "initiative", "Webinars", None, &[1]),
+        ],
+    )
+}
+
+#[test]
+fn a_tree_leads_each_box_from_the_box_it_sits_under() {
+    let okrs = goals();
+    let kinds = &["objective", "key_result", "initiative"];
+    let tree = graph(&okrs, kinds, artifact::PARENT);
+    // Each box stands a rank below what it sits under, and what sits under nothing heads a
+    // tree of its own.
+    assert_eq!(
+        stands(&tree),
+        [
+            ("onboarding", 0, 0),
+            ("activation", 1, 0),
+            ("wizard", 2, 0),
+            ("invoice", 1, 1),
+            ("accountants", 0, 1),
+            ("signups", 1, 2),
+        ]
+    );
+    assert_eq!(
+        runs(&tree),
+        [
+            "onboarding > activation",
+            "activation > wizard",
+            "onboarding > invoice",
+            "accountants > signups",
+        ]
+    );
+    assert_eq!(tree.ranks, [2, 3, 1]);
+    // Work that sits under nothing and holds nothing is joined to nothing.
+    assert_eq!(ids(&tree.apart), ["webinars"]);
+    assert!(tree.loose.is_empty());
+    // A box sits under the nearest box above it, past a kind that is not drawn.
+    let work = graph(&okrs, &["objective", "initiative"], artifact::PARENT);
+    assert_eq!(stands(&work), [("onboarding", 0, 0), ("wizard", 1, 0)]);
+    assert_eq!(runs(&work), ["onboarding > wizard"]);
+    assert_eq!(ids(&work.apart), ["accountants", "webinars"]);
+    // Printed, each node says what sits straight under it among the boxes.
+    assert_eq!(Format::of(&shown(&OKRS, "Tree").family), Format::Csv);
+    assert_eq!(
+        output::print(&OKRS, &okrs, shown(&OKRS, "Tree"), None),
+        "Kind,Item,Under,Holds\r\n\
+         Objective,Onboarding,,Activation; First invoice\r\n\
+         Key result,Activation,Onboarding,Wizard\r\n\
+         Initiative,Wizard,Activation,\r\n\
+         Key result,First invoice,Onboarding,\r\n\
+         Objective,Accountants,,Sign-ups\r\n\
+         Key result,Sign-ups,Accountants,\r\n\
+         Initiative,Webinars,,\r\n"
+    );
+}
+
 /// What this expert keeps, made of these edits.
 fn kept(expert: &Expert, ops: &[Op]) -> Artifact {
     let blank = Artifact {
@@ -1743,7 +1830,8 @@ fn every_view_of_every_expert_is_saved_in_a_form_that_suits_it() {
                 Family::Table { .. }
                 | Family::Timeline { .. }
                 | Family::Graph { .. }
-                | Family::Matrix { .. } => Format::Csv,
+                | Family::Matrix(_)
+                | Family::Cross { .. } => Format::Csv,
                 _ => Format::Markdown,
             };
             assert_eq!(form, reads, "{} of the {}", view.name, each.artifact);
@@ -1808,14 +1896,28 @@ fn increment() -> Artifact {
         ],
     )
 }
+/// The program board: a row to the team a card sits under, a column to where it lands.
+const BOARD: Grid = Grid {
+    rows: Axis::Above(&["team"]),
+    columns: Axis::Led {
+        by: "lands_in",
+        to: &["iteration"],
+    },
+    cards: &["feature", "milestone"],
+    arrows: Some("depends_on"),
+    ..Grid::BASE
+};
 fn board(increment: &Artifact) -> output::Matrix<'_> {
-    let kinds: [&[&str]; 3] = [&["team"], &["iteration"], &["feature", "milestone"]];
-    output::matrix(increment, kinds, "lands_in", "depends_on")
+    output::matrix(&INCREMENT, increment, &BOARD)
+}
+/// What heads the lines of a side, as each is told from the others.
+fn heads<'a>(heads: &[output::Head<'a>]) -> Vec<&'a str> {
+    heads.iter().map(|head| head.id()).collect()
 }
 /// Each row of a matrix: whose it is, and the cards in each of its cells.
 fn bands(matrix: &output::Matrix) -> Vec<(String, Vec<Vec<String>>)> {
     let band = |band: &output::Band| {
-        let head = band.head.map_or("", |head| head.id.as_str());
+        let head = band.head.map_or("", |head| head.id());
         let cells = band.cells.iter().map(|cell| ids(cell).join(" "));
         (head.to_owned(), vec![cells.collect::<Vec<_>>()])
     };
@@ -1826,7 +1928,7 @@ fn bands(matrix: &output::Matrix) -> Vec<(String, Vec<Vec<String>>)> {
 fn a_matrix_puts_each_card_where_its_row_and_its_column_meet() {
     let increment = increment();
     let matrix = board(&increment);
-    assert_eq!(ids(&matrix.columns), ["it-1", "it-2", "it-3"]);
+    assert_eq!(heads(&matrix.columns), ["it-1", "it-2", "it-3"]);
     // A card is in the row of the nearest team above it, however deep it sits. What sits
     // under no team has a row of its own, and that row comes first.
     let cells = |cells: [&str; 3]| vec![cells.map(str::to_owned).to_vec()];
@@ -1916,4 +2018,289 @@ Feature,\"Wallet, button\",Web,,Refunds
         Format::of(&shown(&INCREMENT, "Program board").family),
         Format::Csv
     );
+}
+
+/// The increment laid out by another grid, with what the program board draws.
+fn laid(increment: &Artifact, rows: Axis, columns: Axis) -> output::Matrix<'_> {
+    let grid = Grid {
+        rows,
+        columns,
+        ..BOARD
+    };
+    output::matrix(&INCREMENT, increment, Box::leak(Box::new(grid)))
+}
+const LANDS: Axis = Axis::Led {
+    by: "lands_in",
+    to: &["iteration"],
+};
+
+#[test]
+fn a_card_lies_in_the_line_of_the_nearest_node_above_it() {
+    // A column to an objective: a feature lies in the one it sits under, however deep, and
+    // one under none is in no column.
+    let increment = increment();
+    let matrix = laid(
+        &increment,
+        Axis::Above(&["team"]),
+        Axis::Above(&["objective"]),
+    );
+    assert_eq!(heads(&matrix.columns), ["safe"]);
+    let cells = |cell: &str| vec![vec![cell.to_owned()]];
+    assert_eq!(
+        bands(&matrix),
+        [
+            ("pay".to_owned(), cells("vault api")),
+            ("web".to_owned(), cells("")),
+        ]
+    );
+    assert_eq!(
+        ids(&matrix.loose),
+        ["refunds", "checkout", "wallet", "beta"]
+    );
+}
+
+#[test]
+fn a_card_lies_in_the_line_a_link_leads_it_to() {
+    // The board turned on its side: a row to an iteration, a column to a team. A card no link
+    // leads to an iteration has the row of its own, and one under no team is in no column.
+    let increment = increment();
+    let matrix = laid(&increment, LANDS, Axis::Above(&["team"]));
+    assert_eq!(heads(&matrix.columns), ["pay", "web"]);
+    let cells = |cells: [&str; 2]| vec![cells.map(str::to_owned).to_vec()];
+    assert_eq!(
+        bands(&matrix),
+        [
+            (String::new(), cells(["", "wallet"])),
+            ("it-1".to_owned(), cells(["vault api", "checkout"])),
+            ("it-2".to_owned(), cells(["refunds", ""])),
+            ("it-3".to_owned(), cells(["", ""])),
+        ]
+    );
+    assert_eq!(ids(&matrix.loose), ["beta"]);
+    // A thread runs between two columns as the columns are now.
+    let threads = matrix.threads.iter().map(|thread| {
+        let (from, to) = (thread.from.id.as_str(), thread.to.id.as_str());
+        format!("{from} > {to}{}", if thread.early { " early" } else { "" })
+    });
+    let threads: Vec<String> = threads.collect();
+    assert_eq!(threads, ["refunds > checkout", "refunds > wallet"]);
+}
+
+#[test]
+fn a_card_lies_in_the_line_of_its_own_kind() {
+    let increment = increment();
+    let matrix = laid(&increment, Axis::Kind, LANDS);
+    // A line for each kind of card, in the order the grid names them, whatever it holds.
+    let cells = |cells: [&str; 3]| vec![cells.map(str::to_owned).to_vec()];
+    assert_eq!(
+        bands(&matrix),
+        [
+            (
+                "feature".to_owned(),
+                cells(["vault api checkout", "refunds", ""])
+            ),
+            ("milestone".to_owned(), cells(["", "", "beta"])),
+        ]
+    );
+    assert_eq!(ids(&matrix.loose), ["wallet"]);
+    // A word heads its line as a reader meets it.
+    let named: Vec<String> = matrix
+        .rows
+        .iter()
+        .filter_map(|band| band.head)
+        .map(|head| head.name())
+        .collect();
+    assert_eq!(named, ["Feature", "Milestone"]);
+    assert_eq!(matrix.rows[0].head.and_then(output::Head::node), None);
+    assert_eq!(
+        matrix.heads(),
+        ["Kind", "Item", "Kind", "Iteration", "Depends on"]
+    );
+    assert_eq!(
+        matrix.lines(&increment)[0],
+        ["Feature", "Token vault", "Feature", "Iteration 1", ""]
+    );
+}
+
+#[test]
+fn a_card_lies_in_the_line_of_what_its_attribute_holds_either_way_about() {
+    // A heat map of the risk register: the worst impact at the top, the likeliest at the
+    // right.
+    let risk = |id: &str, pairs: &[(&str, &str)]| with(pairs, node(id, "risk", id, None, &[1]));
+    let register = kept(
+        &RISKS,
+        &[
+            risk("r1", &[("impact", "high"), ("likelihood", "low")]),
+            risk("r2", &[("impact", "medium"), ("likelihood", "high")]),
+            risk("r3", &[("impact", "high"), ("likelihood", "high")]),
+            risk("r4", &[("likelihood", "medium")]),
+            risk("r5", &[("impact", "low")]),
+        ],
+    );
+    let grid = Grid {
+        rows: Axis::Holds {
+            attr: "impact",
+            down: true,
+        },
+        columns: Axis::Holds {
+            attr: "likelihood",
+            down: false,
+        },
+        cards: &["risk"],
+        ..Grid::BASE
+    };
+    let matrix = output::matrix(&RISKS, &register, &grid);
+    assert_eq!(heads(&matrix.columns), ["low", "medium", "high"]);
+    // A card that holds no impact has the row of its own, and one of no likelihood is in no
+    // column.
+    let cells = |cells: [&str; 3]| vec![cells.map(str::to_owned).to_vec()];
+    assert_eq!(
+        bands(&matrix),
+        [
+            (String::new(), cells(["", "r4", ""])),
+            ("high".to_owned(), cells(["r1", "", "r3"])),
+            ("medium".to_owned(), cells(["", "", "r2"])),
+            ("low".to_owned(), cells(["", "", ""])),
+        ]
+    );
+    assert_eq!(ids(&matrix.loose), ["r5"]);
+    assert!(matrix.threads.is_empty() && matrix.slack.is_empty());
+    // With no arrows, nothing is printed of what a card waits for.
+    assert_eq!(matrix.heads(), ["Risk", "Impact", "Likelihood"]);
+    assert_eq!(
+        matrix.lines(&register),
+        [
+            ["r4", "", "Medium"],
+            ["r1", "High", "Low"],
+            ["r3", "High", "High"],
+            ["r2", "Medium", "High"],
+            ["r5", "Low", ""],
+        ]
+    );
+    // The other way about, the lowest impact is first.
+    let rising = Grid {
+        rows: Axis::Holds {
+            attr: "impact",
+            down: false,
+        },
+        ..grid
+    };
+    let matrix = output::matrix(&RISKS, &register, &rising);
+    let rows: Vec<&str> = matrix
+        .rows
+        .iter()
+        .filter_map(|band| band.head)
+        .map(|head| head.id())
+        .collect();
+    assert_eq!(rows, ["low", "medium", "high"]);
+}
+
+#[test]
+fn a_run_of_columns_is_headed_by_the_node_they_sit_under() {
+    // A column to a key result, under a head to its objective: each head spans the columns in
+    // a row that sit under it.
+    let okrs = goals();
+    let grid = Grid {
+        rows: Axis::Kind,
+        columns: Axis::Above(&["key_result"]),
+        cards: &["initiative"],
+        groups: &["objective"],
+        ..Grid::BASE
+    };
+    let matrix = output::matrix(&OKRS, &okrs, &grid);
+    assert_eq!(heads(&matrix.columns), ["activation", "invoice", "signups"]);
+    let runs = |matrix: &output::Matrix| {
+        let run = |(head, long): &(Option<&Node>, usize)| (head.map(|head| head.id.clone()), *long);
+        matrix.groups.iter().map(run).collect::<Vec<_>>()
+    };
+    let headed = |id: &str, long| (Some(id.to_owned()), long);
+    assert_eq!(
+        runs(&matrix),
+        [headed("onboarding", 2), headed("accountants", 1)]
+    );
+    // Columns under no node of those kinds are a run with no head.
+    let increment = increment();
+    let lands = Grid {
+        groups: &["team"],
+        ..BOARD
+    };
+    let matrix = output::matrix(&INCREMENT, &increment, &lands);
+    assert_eq!(runs(&matrix), [(None, 3)]);
+    // With no kinds to head them, or with no columns, there are no runs.
+    assert!(board(&increment).groups.is_empty());
+    let blank = kept(&OKRS, &[]);
+    assert!(output::matrix(&OKRS, &blank, &grid).groups.is_empty());
+}
+
+/// Who does what, as a grid of links reads it: two people, a team with one of them in it, two
+/// tasks, and how each person stands to each task.
+fn raci() -> Artifact {
+    made(&[
+        add("ops", "team", "Operations", None, &[1]),
+        add("lena", "person", "Lena", Some("ops"), &[1]),
+        add("sam", "person", "Sam", None, &[1]),
+        add("lease", "task", "Sign the lease", None, &[2]),
+        add("stock", "task", "Order the stock", None, &[3]),
+        link("lena", "lease", "accountable", ""),
+        link("lena", "lease", "responsible", ""),
+        link("sam", "stock", "responsible", ""),
+        link("lena", "stock", "consulted", ""),
+        // A task that answers to a team: the team is no row, so no cell can say it.
+        link("ops", "stock", "accountable", ""),
+        // A kind of link the grid does not mark.
+        link("sam", "lease", "informed", ""),
+    ])
+}
+const MARKS: &[(&str, &str)] = &[
+    ("responsible", "R"),
+    ("accountable", "A"),
+    ("consulted", "C"),
+];
+
+#[test]
+fn a_grid_of_links_marks_each_cell_with_the_links_from_its_row_to_its_column() {
+    let raci = raci();
+    let grid = output::cross(&raci, &["person"], &["task"], MARKS);
+    assert_eq!(ids(&grid.rows), ["lena", "sam"]);
+    assert_eq!(ids(&grid.columns), ["lease", "stock"]);
+    // The letters stand in the order the binding names their links, whatever order the links
+    // were made in.
+    let none: Vec<&str> = vec![];
+    assert_eq!(
+        grid.cells,
+        [
+            vec![vec!["R", "A"], vec!["C"]],
+            vec![none.clone(), vec!["R"]]
+        ]
+    );
+    // A marked link from no row is listed apart; a link the grid does not mark is not.
+    let loose: Vec<(&str, &str)> = grid.loose.iter().map(|l| (&*l.from, &*l.to)).collect();
+    assert_eq!(loose, [("ops", "stock")]);
+    // It is saved as a row to each row of the grid, a column to each column.
+    assert_eq!(
+        grid.heads(),
+        ["Person", "Sign the lease", "Order the stock"]
+    );
+    let view = View {
+        name: "Who does what",
+        family: Family::Cross {
+            rows: &["person", "team"],
+            columns: &["task"],
+            marks: MARKS,
+        },
+    };
+    assert_eq!(Format::of(&view.family), Format::Csv);
+    let printed = output::print(&PLANNER, &raci, &view, None);
+    let lines = [
+        "Kind,Item,Sign the lease,Order the stock",
+        "Team,Operations,,A",
+        "Person,Lena,R A,C",
+        "Person,Sam,,R",
+        "",
+    ];
+    assert_eq!(printed, lines.join("\r\n"));
+    // With nothing to place, the grid is empty and says so by having no rows.
+    let blank = fresh();
+    let empty = output::cross(&blank, &["person"], &["task"], MARKS);
+    assert!(empty.rows.is_empty() && empty.cells.is_empty() && empty.loose.is_empty());
 }

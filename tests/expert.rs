@@ -4454,7 +4454,7 @@ const NOTHING: [&str; 0] = [];
 
 #[test]
 fn every_definition_holds_together() {
-    use expert::Family;
+    use expert::{Axis, Family};
     for each in expert::ALL {
         let of = |what: &str| format!("{what} of the {}", each.artifact);
         let kind = |name: &&str| each.kind(name).is_some();
@@ -4510,6 +4510,16 @@ fn every_definition_holds_together() {
             let name = of(view.name);
             match &view.family {
                 Family::Outline | Family::Document => {}
+                Family::Cross {
+                    rows,
+                    columns,
+                    marks,
+                } => {
+                    assert!(!rows.is_empty() && rows.iter().all(kind), "{name}");
+                    assert!(!columns.is_empty() && columns.iter().all(kind), "{name}");
+                    let marked = |(each, letter): &(&str, &str)| link(each) && !letter.is_empty();
+                    assert!(!marks.is_empty() && marks.iter().all(marked), "{name}");
+                }
                 Family::Table { rows, columns } => {
                     assert!(!rows.is_empty() && rows.iter().all(kind), "{name}");
                     assert!(columns.iter().all(|column| holds(rows, column)), "{name}");
@@ -4528,7 +4538,10 @@ fn every_definition_holds_together() {
                 }
                 Family::Graph { boxes, arrows } => {
                     assert!(!boxes.is_empty() && boxes.iter().all(kind), "{name}");
-                    assert!(link(arrows), "{name}");
+                    // A tree draws where each box sits, and so needs a box under another.
+                    let tree = *arrows == artifact::PARENT;
+                    let sits = || boxes.iter().any(|name| reaches(name, boxes));
+                    assert!(if tree { sits() } else { link(arrows) }, "{name}");
                 }
                 Family::Board { cells } => {
                     assert!(tacit::output::tiles(cells).is_some(), "{name}");
@@ -4555,22 +4568,30 @@ fn every_definition_holds_together() {
                         "{name}"
                     );
                 }
-                Family::Matrix {
-                    rows,
-                    columns,
-                    cards,
-                    places,
-                    arrows,
-                    load,
-                } => {
-                    for kinds in [rows, columns, cards] {
-                        assert!(!kinds.is_empty() && kinds.iter().all(kind), "{name}");
+                Family::Matrix(grid) => {
+                    let cards = grid.cards;
+                    assert!(!cards.is_empty() && cards.iter().all(kind), "{name}");
+                    for axis in [grid.rows, grid.columns] {
+                        match axis {
+                            Axis::Above(kinds) => {
+                                assert!(!kinds.is_empty() && kinds.iter().all(kind), "{name}");
+                            }
+                            Axis::Led { by, to } => {
+                                assert!(!to.is_empty() && to.iter().all(kind), "{name}");
+                                assert!(link(by), "{name}");
+                            }
+                            Axis::Kind => {}
+                            Axis::Holds { attr, .. } => {
+                                assert!(cards.iter().all(|card| holds(&[card], attr)), "{name}");
+                            }
+                        }
                     }
-                    assert!(link(places) && link(arrows), "{name}");
+                    assert!(grid.arrows.is_none_or(link), "{name}");
                     // What a cell comes to is counted on its cards, against what its row holds.
-                    if let Some((sums, limit)) = load {
+                    if let (Some((sums, limit)), Axis::Above(rows)) = (grid.load, grid.rows) {
                         assert!(holds(cards, sums) && holds(rows, limit), "{name}");
                     }
+                    assert!(grid.load.is_none() || matches!(grid.rows, Axis::Above(_)));
                 }
             }
         }
@@ -5488,6 +5509,67 @@ fn what_the_other_experts_made_is_shown_alongside() {
     assert!(!told(&alone.heard, 0).contains("ALONGSIDE"));
     for system in [false, true].map(|directed| prompt::system(&PLANNER, directed, false)) {
         assert!(system.contains(" ALONGSIDE, when present, shows what the other experts made"));
+    }
+}
+
+#[test]
+fn the_map_is_shown_alongside_once_it_holds_a_branch() {
+    let mut session = shop();
+    session.add("Priya will paint the front.");
+    let answer = || ok(json!({"aim": "Nothing to add."}));
+    let current = plan();
+    // A map with no branch adds nothing: the brief is what it always was.
+    let bare = run(&session, Some(&current), turn::PART, vec![answer()]);
+    assert!(!told(&bare.heard, 0).contains("ALONGSIDE"));
+    // A branch, with what was said about the front filed under it as the map names it.
+    session.categories = vec![tacit::model::Category {
+        parent: None,
+        illustration: None,
+        motif: None,
+        id: "front".into(),
+        name: "Shop front".into(),
+    }];
+    let painted = session.thoughts.last_mut().unwrap();
+    painted.category = Some("front".into());
+    painted.concept = Some("Paint the front".into());
+    let section = concat!(
+        "\nALONGSIDE\n",
+        "Mind map, by the mapper: \"A thought taking shape\"\n",
+        "- branch: Shop front\n",
+        "  - thought: Paint the front · role observation · cites #4 · \"Priya will paint the front.\"\n",
+        "- thought: We want to open the shop in December. · role observation · cites #1\n",
+        "- thought: Lena signs the lease. · role observation · cites #2\n",
+        "- thought: Then we order the stock. · role observation · cites #3\n",
+    );
+    assert_eq!(
+        brief::alongside(&PLANNER, &[Arc::new(expert::map::read(&session))]),
+        section
+    );
+    let mapped = run(&session, Some(&current), turn::PART, vec![answer()]);
+    let brief = told(&mapped.heard, 0);
+    assert!(
+        brief.contains(&format!("{section}\nRECENT\n#1: ")),
+        "{brief}"
+    );
+    // Beside what the other experts made, the map comes first, for a build and for an
+    // instruction alike.
+    let others = [Arc::new(minutes())];
+    let both = brief::alongside(
+        &PLANNER,
+        &[Arc::new(expert::map::read(&session)), others[0].clone()],
+    );
+    assert!(both.starts_with(section) && both.contains("Minutes, by the minute taker"));
+    for instruction in [None, Some("Use the day the minutes give.")] {
+        let made = beside(
+            &PLANNER,
+            (&session, Some(&current)),
+            turn::PART,
+            instruction,
+            None,
+            &others,
+            vec![answer()],
+        );
+        assert!(told(&made.heard, 0).contains(&both), "{instruction:?}");
     }
 }
 

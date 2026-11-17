@@ -2,7 +2,10 @@
 
 Status: written 2026-11-15. Built since: V1 and V2 (live voice, the old organiser and
 its view, the session video and the mural are gone), the WebVTT half of P1, K1, R1, R2,
-R3, D1, X1 (OKRs), X2 (PR/FAQ), X3 (the risk register, table and outline), P2 and P3. Nothing else here is built.
+R3, D1, X1 (OKRs), X2 (PR/FAQ), X3 (the risk register, table and outline), P2, P3, T1 (a
+tree from the graph family), G1 (axes for the matrix), G2 (heads over runs of columns), M1
+(the map read as an artifact), C1 (the grid of links; RACI itself, X8, is not) and E1 (an
+eval as a talk and a table). Nothing else here is built.
 
 It is written so that the building can be given to a smaller model, or to a developer who
 has not read the rest. Each package says what changes, where, what must not, and the test
@@ -334,39 +337,93 @@ meetings hold something for it, or an eval of its own (E1). One run each. Report
 checks met and the spend. **This is the test of the whole claim**: if one of the three
 needs more than its file, its demo, its tests and its eval, report what, and stop.
 
-### E1. An eval as a talk and a table — Design
+### E1. An eval as a talk and a table — Built
 
-Today an eval of an expert's own is code (`examples/roadmap_eval.rs`, 365 lines). The
-aim is data: the talk, a note, and what is wanted.
+An eval of an expert's own was code (`examples/roadmap_eval.rs`, 365 lines). It is now data:
+the talk, a note, and a table of what is wanted (`examples/eval/case.rs`).
 
 ```rust
 pub struct Case { pub expert: &'static Expert, pub today: i64, pub talk: &'static [&'static str],
-                  pub note: Option<(&'static str, &'static str)>, pub wants: &'static [Want] }
+                  pub note: Option<&'static Filed>, pub wants: &'static [Want],
+                  pub more: Option<fn(&Artifact, bool) -> Vec<Check>> }
+/// How a node is found: its kind and the thoughts it cites, words of its name only where one
+/// thought holds two things. The first node that fits is the one.
+/// Find::of("the live map", "capability", &[7]).named(&["map", "see"]), and .alone() (rests
+/// on those thoughts and no other), .holding(&[(key, Held)]), .follows() (the case's note).
+pub struct Find { name, kind, cites, alone, named, holding, follows }
+/// What an attribute holds, read trimmed and in small letters.
+pub enum Held { Nothing, Something, Any(&[&str]) /* holds a word */, Is(&[&str]) /* is one */ }
+/// The end of a link, by the first of `names` its name holds, or else by its place.
+pub struct Way { link: &str, to: &str, names: &[&str] }
 pub enum Want {
-    /// A node of this kind whose name holds these words, with these attributes, resting on
-    /// these lines of the talk, under a node whose name holds those words.
-    Node { says: &'static str, kind: &'static str, named: &'static [&'static str],
-           attrs: &'static [(&'static str, &'static str)], cites: &'static [u64],
-           under: &'static [&'static str] },
-    Count { says: &'static str, kind: &'static str, is: usize },
-    Absent { says: &'static str, named: &'static [&'static str] },
-    Link { says: &'static str, kind: &'static str, from: &'static [&'static str], to: &'static [&'static str] },
-    /// This trouble is on the agenda for the node so named: a finding or a question.
-    Finds { says: &'static str, strain: &'static str, about: &'static [&'static str] },
-    /// Counted, and no failure of the build.
-    Soft(&'static Want),
-    /// Only where the note was shown.
-    Grounded(&'static Want),
+    Found { says, node }, Absent { says, node }, Count { says, node, is },
+    Holds { says, node, attrs },                  // where the node is there
+    Under { says, node, above: Option<&Find> },   // where it is there; None is the top
+    Ends { says, node, way, any },                // where it is there; "" is no link at all
+    Link { says, kind, from, to },                // both there, however far
+    Finds { says, strains, nodes, asked },        // a finding, or a question about one of
+                                                  // the nodes or on one of the thoughts
+    Unasked { says, cites }, Questions { says, most },
+    Soft(&Want), Grounded(&Want), Plain(&Want),   // Plain: only where no note was shown
 }
 ```
 
-Open, and why this is not yet recipe work: whether these seven say everything
-`roadmap_eval` and `increment_eval` check. The first step settles it and spends nothing:
-re-say `roadmap_eval` as a `Case`, and score the builds already saved by `save=DIR` with
-both. Where the two disagree, a variant is missing. Add `load=DIR` to `eval::run` for
-that if it is not there.
+The wants that share a `says` make one check, met when none of them finds a fault, and
+soft where all of them are. So "every key result is found" is three `Found`s, and "every
+key result has its owner" three `Holds` that ask nothing of a key result that is missing:
+the hand-written evals report a missing node once, not under every check, and the sketch's
+`Node` could not say that. That is the main change from the sketch; the others are a node
+told once as a `Find` and named in every want, `Ends` for where a card is planned,
+`Unasked` for a question on the tangent, `Questions`, `Plain`, and `Held::Is` for a whole
+value. A table is laid out by hand under `#[rustfmt::skip]`, a want to a line.
 
-### G1. Axes for the matrix — Recipe, with pictures to judge
+Results:
+
+- `okrs_eval.rs` is 116 lines, was 171; its 15 checks keep their names. `roadmap_eval.rs`
+  is 207, was 365, of which the talk and the note are about 35; its 22 checks keep their
+  names. Neither needed `more`. The table is written once in `examples/eval/case.rs`
+  (445 lines) and `load` in `eval/mod.rs`.
+- The hand-written `score` functions are kept as they were in `tests/evals/`, with four
+  saved builds as JSON: two of the OKRs (one built whole, one as a build and an update),
+  a roadmap from the morning that fell short of two checks and one built with the note
+  shown. A test in each eval scores every build as saved, and spoiled each of nine or ten
+  ways by hand (a target taken out, a capability moved to another horizon, a node on the
+  tangent, a link taken out, a time given to a horizon…), with the note shown and without,
+  with both: 84 scorings, and the case and the code say the same of every check by name.
+  Each spoil must change what the code says, or the test fails. Changing one want breaks
+  it, which was tried once.
+- `load=DIR` scores what `save=DIR` wrote, with no model asked. On the four saved builds
+  it prints, check for check, what the code printed when they were built.
+- Three readings differ by construction, and no build or spoil met them. The website of
+  the OKRs is the first initiative on its thought; the code took the first node of any
+  kind there and asked that it be an initiative. A parent is told by its kind (objective,
+  key result, outcome) where the code took any node on the thought, and the experts allow
+  no other parent. A level is compared in small letters, which is how the expert writes it.
+
+What the four evals left as code would need, from reading them:
+
+- `increment_eval.rs`: all but three checks can be said. Missing: a node under another at
+  any depth (a feature's team, an objective's team: `Under` is straight), a question about
+  one node alone (the low vote must not count a question about the team's load), and the
+  maybe "given no iteration" over every node on the thought, where `Ends` takes the first.
+- `plan_eval.rs`: about half. Missing: a node of one of two kinds (task or milestone), a
+  node found one of two ways (the invitations: thought 10, or thought 4 named "invit"), an
+  attribute's value held only where it was said (every owner, day and effort), a question
+  whose words ask who or when, at most one such node (`Count` is exact), a name that does
+  not start with "possible", and a link from any of some nodes to any of others.
+- `process_eval.rs`: about half, with the same gaps (two kinds, a value only where it was
+  said, for roles, tools and times), and: a fork whose ways all have a label, every node
+  reached from the trigger, and a question on a thought (`Asked`, the other side of
+  `Unasked`).
+- `expert_eval.rs` is not a case and should not become one: it scores any expert on the
+  shared talks by what its method lives on, and its traps are about values that were taken
+  back. Its tangent check and question count could be wants; the rest is its own.
+
+The most common gap is "a value only where it was said": three of the four need it. It is
+one want (`Said { says, key, value, cites }`: a node holding that value rests on those
+thoughts) and would be added with the first of them converted.
+
+### G1. Axes for the matrix — Built
 
 Today a card's row is the node above it and its column is where a link leads. Make each
 a choice, and the binding a struct with a base, so that the next option edits no expert.
@@ -418,12 +475,47 @@ Match sites: `src/expert.rs` (enum and check), `src/output.rs` (layout and CSV),
 Done when: the pictures of `increment`, `increment-agreed` and `roadmap` are as before,
 and `tests/output.rs` has a test for each axis on a small artifact written in the test.
 
-### G2. Heads over runs of columns — Recipe, with a picture to judge
+Built (2026-11-15): every scene but one is byte for byte as before, the matrix views of
+the increment and the roadmap among them (the one is the OKRs, which gained a tab in T1).
+A test for each axis is in `tests/output.rs`, and `Expert::check`'s refusals are tested
+in `src/expert.rs`. Not as the recipe put it:
+
+- `output::matrix(expert, artifact, &grid)` takes the expert too. A `Holds` axis has a
+  line for each word its attribute may hold, and only the definition knows those words
+  (`Reads::words`: low, medium, high for a level, or the words of `Reads::One`).
+- `Matrix.kinds`, `places` and `link` gave way to `Matrix.grid`, which the drawing and
+  the CSV read: what a headless band or the list under the grid is called comes from
+  `Axis::names` ("NO IMPACT", "IN NO ITERATION"), now in words ("KEY RESULT", not
+  "KEY_RESULT").
+- `arrows` is an `Option`: a grid with none draws no threads, and its CSV has no column
+  for them.
+- A word heads its line as a reader meets it ("Key result", "High"), in the CSV too, and
+  is nothing to press. The CSV of a `Kind` row names that column "Kind", so a grid of
+  several kinds of card prints two columns called so.
+- One refusal more than the recipe's: `groups` over columns that are not nodes (G2's).
+- The two experts each keep one `GRID`, which their view and their checks share.
+
+Seen, by binding a heat map to the risk register for one run and taking it out again:
+the words head their lines, high at the top and low at the left. It does not say which
+side is impact and which likelihood; a heat map wants the attribute named over each
+side, which nothing draws yet. That is for X5 to settle.
+
+### G2. Heads over runs of columns — Built
 
 `Grid.groups`: where the columns are nodes, a column's group is the nearest node above it
 of those kinds. `output::Matrix` gains `groups: Vec<(Option<&Node>, usize)>`: each head
 and how many columns in a row it spans. The drawing gives it one more header row; a page
 too narrow for columns names the group before the column.
+
+Built as written (2026-11-15): `groups` is empty where the grid names no kinds, or where
+there are no columns. A run under no such node is `(None, n)` and draws as a gap. A head
+is drawn as a row's or a column's is, on a light wash as wide as its run, and can be
+pressed. `Expert::check` refuses groups over columns that are not nodes. The test is
+`a_run_of_columns_is_headed_by_the_node_they_sit_under`. Seen, by binding the OKRs for one
+run to a column for each key result under a head for its objective: "Onboarding stops
+losing people" spans its two key results and the other objective its one. The heads of a
+run stand to the foot of their row, so a head of two lines starts higher than one of
+one. No expert binds groups yet; the story map (X4) is the first that will.
 
 ### X4, X5. Story map, journey map, and the heat map — Recipe, then Measured
 
@@ -439,7 +531,7 @@ Two checks stay functions, on the model of `expert::ahead`: a first release that
 an activity with nothing, and a stage where nothing is done (that one is
 `Under { of: action, least: 1 }`, a rule).
 
-### T1. A tree from the graph family — Recipe
+### T1. A tree from the graph family — Built
 
 `Family::Graph { boxes, arrows }` draws a kind of link. Where `arrows` is
 `artifact::PARENT`, it draws each box as led to by the box it sits under. One arm in
@@ -447,13 +539,27 @@ an activity with nothing, and a stage where nothing is done (that one is
 `Expert::check` that no link kind is named `parent`. Every artifact with an outline can
 then bind a tree.
 
+Built (2026-11-15), with the OKRs' **Tree** (their three kinds by `parent`), and a choice
+the recipe left open: a box is led to by the nearest *box* above it, however far up, so
+a tree that leaves out a kind between still joins what is drawn (objectives straight to
+initiatives). `Expert::check` asks of a tree that some box kind can come to sit under
+another, however far down, and refuses a link called `parent` in the words it uses for
+an attribute. A tree's CSV names its last column "Holds" (what sits straight under each
+among the boxes), since "Parent" would say the other way about; a box joined to nothing
+is listed with "It sits under nothing here, and nothing here sits under it". Every
+picture but the OKRs' is as before; theirs gained the tab. Drawn and looked at: the two
+objectives stand at the top with their key results below and the wizard under its key
+result. A rank of one box stands in the middle of the page, so the wizard stands under
+the second key result rather than its own, with its arrow running across; that is how
+the graph places any lone box, and was left as it is.
+
 ### X6. Opportunity solution tree — Recipe, then Measured
 
 Needs R2, T1. Rules: `Any` and `One` outcome; for an opportunity, two rules, so that
 each has its own words: `Under { of: solution, least: 1 }` (nothing answers it) and
 `Under { of: solution, least: 2 }` (one answer only); `Under { of: test, least: 1 }` for
 a solution. Views: the tree, the outline. The OKRs
-gain a tree view in the same package.
+gain a tree view in the same package (done with T1).
 
 ### W1. Worked-out values — Design
 
@@ -474,7 +580,7 @@ one. Open: whether one formula is enough (a key result's progress is a share, no
 product), and how a value is printed. Settle both with the prioritisation expert (X7) in
 hand, not before.
 
-### C1. A grid of links, and RACI — Recipe, with a picture to judge
+### C1. A grid of links, and RACI — Built (the family; X8 is not)
 
 ```rust
 /// A row for each node of some kinds, a column for each node of others, and in a cell a
@@ -488,6 +594,31 @@ pub struct Cross<'a> { pub rows: Vec<&'a Node>, pub columns: Vec<&'a Node>, pub 
 A new family, so six match sites; model each on `Family::Table`, whose drawing it can
 share. X8 (RACI and DACI, two definitions in one file) needs it and R2: exactly one
 accountable is `Ties { links: &["accountable"], to: false, least: 1, most: 1 }`.
+
+Built (2026-11-15), the family alone: no shipped expert binds it. Matched in the enum and
+`Expert::check`, `output::cross` and its CSV, the drawing in `ui/artifact.rs` and the Make
+page's thumbnail; the table's drawing is now `listing`, which the table and the grid share,
+and every picture is byte for byte as before. `Expert::check` refuses unknown kinds, an
+unknown link, a mark whose link runs from no row kind to a column kind, an empty list of
+marks, two marks with one letter, and two more than the recipe named: a link marked twice
+and a mark with no letter. Not as the recipe put it:
+
+- `output::Cross` holds two more parts: `kinds`, the row kinds, so that a row says its kind
+  where there are several, as a table's does; and `loose`, the marked links that run from no
+  row or to no column, which are said in words under the grid.
+- The letters of a cell stand in the order the binding names its marks, and the CSV writes
+  them apart by a space ("R A"). A row's head is its kind ("Person"), or "Kind" and "Item".
+- Under the grid a key says what each letter stands for ("U uses").
+- A page too narrow for a column of 56 points to each node (a table's least) drops the
+  letters and says each row's links under its name in words ("uses Postgres"). Ten columns
+  are too many at the page's measure; eight fit.
+
+Seen, by binding the architect for one run to a grid of its components against its stores
+and outside services (`uses`, "U") and taking it out again: a column to Postgres, the order
+queue, Redis, Stripe and the courier, a letter where each service uses one, the key, and
+the three links between components said under the grid. Bound to all ten parts at once,
+the first drawing crushed the names into a letter a line; that is what the narrow reading
+is for, and it reads as a list. The thumbnail draws heads, named rows and a few marks.
 
 ### V1. Live voice goes — Built
 
@@ -620,7 +751,7 @@ Open, and to be settled on a real hour-long transcript before building:
    word today, by design.
 3. What an hour costs to hear: about twenty calls of the listener's model.
 
-### M1. The map read as an artifact — Recipe
+### M1. The map read as an artifact — Built
 
 A definition and a pure function, in `src/expert/map.rs`. Nothing is stored and nothing
 of the map agent changes.
@@ -652,6 +783,55 @@ in every expert's brief through `expert::brief::alongside`, as the other artifac
 Tests, on sessions written in the test: what `read` gives passes `Artifact::validate`;
 every thought, parked or not, is one node;
 `MAP.check()` passes; `read` twice gives the same value.
+
+Built (2026-11-15): `expert::map::{MAP, read}`, with nothing of the map agent, the map sheet,
+`Session` or a journaled type changed. Every scene that shows no map is byte for byte as
+before; the eight that show one gained the Save button. Not as the recipe put it, or not said
+there:
+
+- `MAP` is in no list: not `ALL`, and `find("mapper")` and `keeper("map")` give `None`, so
+  no page, scene or eval can start a build of it. `brief::alongside` alone knows it by id.
+  `Expert::check` asks every definition for a demo, so it has one (`demo/map.json`, scene
+  `mapped`), which nothing draws.
+- The main branches sit under the subject where there is one. That is how a rule says "no
+  more than seven main branches" (`Under { of: branch, most: 7 }` on the subject); with no
+  focus there is no subject, the branches stand at the top and the rule that finds no focus
+  speaks instead. Four rules, in the words of `agent/health.rs`: `wide`, `packed` (seven
+  items under a branch, of any kind), `aimless` (no focus) and `unordered` (no principle).
+- A thought cites what `expert::said` reads it as: the words folded into it, each under its
+  own number, where its evidence names them; else its own id. So the map's thoughts cite
+  what the experts can cite.
+- A thought's `speaker` is an attribute of `thought` and `aside`. Thoughts the map retired,
+  the sources, the reading (`interpretation`), a theme's motif and illustration, and a
+  thought's `kept` (brought back from parking) are not read: none is the map as it stands.
+  A held aside and a pinned thought are kept as `parent`.
+- Ids: a thought is `t{id}` and the subject `subject`; a theme keeps its id where that is a
+  slug neither could take, and is otherwise `b-{slug}` with `-2`, `-3` until it is free. A
+  loop of themes, a theme twice, a thought twice, a tie to nothing and text too long for a
+  node are all read into a structure `Artifact::validate` takes.
+- Views: Map (outline), Thoughts (role, speaker), Asides (why, topic), Tree (subject,
+  branch and thought by `parent`).
+- Saving: the map sheet has no tabs of views and no bar of its own, so one Save button
+  stands at the end of the zoom controls. Its dialog offers Markdown and CSV; a name ending
+  in `.csv` saves the Thoughts table, any other the outline, through `output::print`.
+- In the brief: `expert::turn` hands `alongside` the map, read as an artifact, ahead of the
+  others, only where it holds a branch. What a brief gains is the block "Mind map, by the
+  mapper: "{title}"", then the outline of kind, label, attributes, cites and a line of text;
+  beside four or more other artifacts it narrows each one's share of the room. A map with
+  no branch adds
+  nothing, and every existing test of a brief passes unedited. `expert::said` is unchanged.
+
+Measured (2026-11-16), with `mapped=1 map=FILE` on the eval bench (`examples/eval/map.rs`):
+the real placer and steward lay the talk out on the app's pace first, once per talk, and
+every run builds from that map. With the map and without, the goal setter met every check
+in 3 of 3 builds each, the roadmapper in 3 of 3 each, and `expert_eval expert=all
+talk=launch` in 10 of 10 each; no check failed, soft ones included. A build read about 450
+tokens more (goal setter 2,801 to 3,252, roadmapper 3,235 to 3,662, the ten 2,990 to 3,355
+a call) and took up to a second longer; the roadmapper wrote 1,237 tokens to 1,706. Cost
+per build, without and with: $0.0029 and $0.0045, $0.0076 and $0.0091, $0.0076 and
+$0.0052; caching moves these more than the map does. Laying out each map cost $0.013 to
+$0.018 and parked one to four thoughts, which every expert still read. Too few runs to tell
+the two apart; with the map, some experts cited less of the background.
 
 ### L1. An artifact kept current as words arrive — Recipe, then Measured
 
@@ -710,19 +890,18 @@ built.
     E1 (before any eval of an expert's own is written anew)
     W1 → X7     L1, H1 → M2 → M3     F1 last
 
-V1, the two lines under it and M1 are recipe work and can be handed over now; P1 needs
-a real transcript of each form first. G1, G2, T1 and C1
-are recipe work whose pictures a person or a stronger model should look at. E1, W1, P3,
-H1, M3 and F1 each need a decision first.
+P1 needs a real transcript of each form first. G1, G2, T1, M1, C1 and E1 are built; X8
+is recipe work on C1, whose drawing has been looked at once on a borrowed binding. W1, H1,
+M3 and F1 each need a decision first.
 
 ## What this does to the cost of an expert
 
-| | Today | After R1–R3, D1, E1 |
+| | Before | With R1–R3, D1, E1, all built |
 |---|---|---|
 | Its definition | One file | One file |
 | Its checks | Code, for five of twelve | Rules, but for what compares two nodes |
 | Its demo | A function in `src/ui` and a line in a table | A JSON file beside it |
-| Its eval | About 370 lines | A talk and a table |
+| Its eval | 171 to 370 lines of code | A talk and a table: 116 lines for the OKRs, 207 for the roadmap, no code |
 | Files outside its own | Five | Three: the list of experts, the pinned names, the README |
 
 ## Open, for the user

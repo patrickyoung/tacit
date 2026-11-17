@@ -4,12 +4,12 @@
 //! loop that runs it is `super::turn`, and the views that draw it are written once for each
 //! family.
 use super::{
-    Attr, Demo, Expert, Family, Finding, Kind, LinkKind, Reads, Rule, View, Wants, ahead, asked,
-    finding, ids, lacking,
+    Attr, Axis, Demo, Expert, Family, Finding, Grid, Kind, LinkKind, Reads, Rule, View, Wants,
+    ahead, asked, finding, ids, lacking,
 };
 use crate::artifact::{Artifact, Node};
 use crate::model::Session;
-use crate::output;
+use crate::output::{self, Head};
 
 const COVERS: Attr = Attr {
     name: "covers",
@@ -91,17 +91,22 @@ const LINKS: &[LinkKind] = &[
         loops: false,
     },
 ];
+/// The roadmap: a row to the outcome a capability serves, a column to the horizon it is
+/// planned for.
+const GRID: Grid = Grid {
+    rows: Axis::Above(ROWS),
+    columns: Axis::Led {
+        by: "planned_for",
+        to: COLUMNS,
+    },
+    cards: CARDS,
+    arrows: Some("depends_on"),
+    ..Grid::BASE
+};
 const VIEWS: &[View] = &[
     View {
         name: "Roadmap",
-        family: Family::Matrix {
-            rows: ROWS,
-            columns: COLUMNS,
-            cards: CARDS,
-            places: "planned_for",
-            arrows: "depends_on",
-            load: None,
-        },
+        family: Family::Matrix(GRID),
     },
     View {
         name: "Capabilities",
@@ -207,12 +212,7 @@ const SOME: usize = 5;
 /// and a capability the team is unsure of planned for it. A question about the two
 /// capabilities, about the first horizon or about the capability lets each pass.
 fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
-    let board = output::matrix(
-        artifact,
-        [ROWS, COLUMNS, CARDS],
-        "planned_for",
-        "depends_on",
-    );
+    let board = output::matrix(&ROADMAP, artifact, &GRID);
     let firsts = board.rows.iter().filter_map(|band| band.cells.first());
     let near: Vec<&Node> = firsts.flatten().copied().collect();
     let planned: usize = board
@@ -221,7 +221,8 @@ fn checks(artifact: &Artifact, _session: &Session) -> Vec<Finding> {
         .flat_map(|band| &band.cells)
         .map(Vec::len)
         .sum();
-    let nearest = board.columns.first().filter(|_| board.columns.len() > 1);
+    let first = board.columns.first().copied().and_then(Head::node);
+    let nearest = first.filter(|_| board.columns.len() > 1);
     let crowded = nearest
         .filter(|first| planned >= SOME && near.len() * 2 > planned && !asked(artifact, first));
     let crowd = crowded.map(|first| {
