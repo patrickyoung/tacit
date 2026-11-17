@@ -2969,6 +2969,7 @@ fn poll_live(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.receive_build(response);
         changed = true;
     }
+    changed |= s.receive_image();
     changed |= s.start_waiting_build();
     // Guidance waits for the agent, and without one nothing would ever take it from the queue.
     if (s.read_only || s.agent.is_none()) && s.queued_direction.take().is_some() {

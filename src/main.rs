@@ -402,6 +402,7 @@ fn main() {
         ("saved", |s| *s = ui::State::saved_demo()),
         ("answer", |s| *s = ui::State::answer_demo()),
         ("file", |s| *s = ui::State::file_demo()),
+        ("artifact-file", |s| *s = ui::State::exported_demo()),
     ];
     rune::run(rune::AppSpec {
         min_size: Some((820.0, 640.0)),

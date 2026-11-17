@@ -31,6 +31,7 @@ use tacit::timeline::{Event, Projection};
 
 mod board;
 mod catalogue;
+mod image;
 mod review;
 mod scenes;
 pub use scenes::{MADE, Scene};
@@ -122,6 +123,9 @@ pub(super) struct Desk {
     /// as the artifact stands as it was read.
     checked: BTreeMap<&'static str, Arc<Artifact>>,
     next: u64,
+    /// The art style typed for the next picture of a view, and the picture being made.
+    style: TextEdit,
+    imaging: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
 }
 impl Desk {
     /// The expert at work: building now, or waiting to.
@@ -1985,7 +1989,7 @@ fn graph(page: &Page, graph: &output::Graph, mut sheet: El) -> El {
 
 /// The ways there are to read the artifact, and the way to take the one that is showing
 /// away as a file.
-fn outputs(expert: &Expert, shown: usize, view: &View) -> El {
+fn outputs(s: &State, expert: &Expert, shown: usize, view: &View) -> El {
     let name = expert.noun();
     // The way to save stands with the views, wherever the page ends: what it saves is the
     // one of them that is showing.
@@ -2020,7 +2024,12 @@ fn outputs(expert: &Expert, shown: usize, view: &View) -> El {
     let save = kit::tool(Some(Icon::Save), &title, "export-artifact", |_| {})
         .on_press_tx(State::choose_artifact_file)
         .help(help);
-    bar.child(save)
+    let picture = kit::tool(Some(Icon::Save), "Save image", "export-image", |_| {})
+        .on_press_tx(State::choose_artifact_image)
+        .help(
+            "Saves this view as a PNG picture, repainted in the style typed here if there is one",
+        );
+    bar.child(save).child(picture).child(image::style_field(s))
 }
 
 /// That the conversation has moved on since an artifact was built, by how much, and the way
@@ -2138,7 +2147,7 @@ fn sheet(s: &State, expert: &'static Expert) -> El {
         }
         return aside(whole, outline(&page, sheet.child(named)), review);
     };
-    sheet = sheet.child(outputs(expert, shown, view));
+    sheet = sheet.child(outputs(s, expert, shown, view));
     if whole.is_none() {
         sheet = sheet.children(review.take());
     }
