@@ -13,6 +13,7 @@ pub mod organizer;
 pub mod output;
 pub mod presentation;
 pub mod recording;
+pub mod restyle;
 pub mod session_event;
 pub mod sessions;
 pub mod storage;

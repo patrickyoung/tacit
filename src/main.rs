@@ -21,6 +21,86 @@ fn main() {
         }
         return;
     }
+    if let Some(index) = args.iter().position(|a| a == "--restyle") {
+        let result = (|| -> Result<(), String> {
+            let usage = "--restyle needs a PNG, then --style WORDS, and --out FILE.png to write (default: beside the PNG)";
+            let after = |flag: &str| {
+                args.iter()
+                    .position(|a| a == flag)
+                    .and_then(|at| args.get(at + 1))
+            };
+            let from = std::path::PathBuf::from(args.get(index + 1).ok_or(usage)?);
+            let style = after("--style").ok_or(usage)?;
+            let out = after("--out")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    from.with_file_name(format!(
+                        "{}-styled.png",
+                        from.file_stem().unwrap_or_default().to_string_lossy()
+                    ))
+                });
+            let config = tacit::organizer::CloudConfig::from_env()?
+                .ok_or("Restyling needs an OpenRouter key (see the README)")?;
+            let png = std::fs::read(&from).map_err(|e| format!("Cannot read the picture: {e}"))?;
+            eprintln!("Repainting in the style of {style}…");
+            let styled = tacit::restyle::restyle_blocking(&config, &png, style)?;
+            std::fs::write(&out, styled).map_err(|e| format!("Cannot save the picture: {e}"))?;
+            println!("Saved {}", out.display());
+            Ok(())
+        })();
+        if let Err(e) = result {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(index) = args.iter().position(|a| a == "--export-image") {
+        let result = (|| -> Result<(), String> {
+            let usage = "--export-image needs a scene name, then the PNG to write; add --style WORDS to repaint it, and --size WxH";
+            let scene = args.get(index + 1).ok_or(usage)?;
+            let out = std::path::PathBuf::from(args.get(index + 2).ok_or(usage)?);
+            let after = |flag: &str| {
+                args.iter()
+                    .position(|a| a == flag)
+                    .and_then(|at| args.get(at + 1))
+            };
+            let style = after("--style")
+                .map(|s| tacit::restyle::style_of(s))
+                .transpose()?;
+            let size = after("--size").map_or("1280x860", |s| s.as_str());
+            // Without a style the picture is the export; with one it is the plain picture's source.
+            let plain = match style {
+                Some(_) => out.with_extension("plain.png"),
+                None => out.clone(),
+            };
+            let status =
+                std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+                    .args(["--scene", scene, "--snap"])
+                    .arg(&plain)
+                    .args(["--size", size])
+                    .status()
+                    .map_err(|e| format!("Cannot draw the view: {e}"))?;
+            if !status.success() {
+                return Err(format!("Cannot draw the view {scene}"));
+            }
+            if let Some(style) = style {
+                let config = tacit::organizer::CloudConfig::from_env()?
+                    .ok_or("Restyling needs an OpenRouter key (see the README)")?;
+                let png = std::fs::read(&plain).map_err(|e| e.to_string())?;
+                eprintln!("Repainting in the style of {style}…");
+                let styled = tacit::restyle::restyle_blocking(&config, &png, &style)?;
+                std::fs::write(&out, styled)
+                    .map_err(|e| format!("Cannot save the picture: {e}"))?;
+            }
+            println!("Saved {}", out.display());
+            Ok(())
+        })();
+        if let Err(e) = result {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(index) = args.iter().position(|a| a == "--check-file") {
         let result = (|| -> Result<(), String> {
             let path = std::path::Path::new(
