@@ -1303,6 +1303,12 @@ fn navigation(s: &State) -> El {
                 .on_press_tx(State::choose_map_file)
                 .help("Saves the map as Markdown, or its thoughts as CSV for a file named .csv"),
         )
+        .child(
+            kit::icon_button(Icon::Image, "Save the map as an image", "export-map-image", |_| {})
+                .on_press_tx(State::choose_map_image)
+                .help("Saves the map as a PNG picture, repainted in the style typed beside it if there is one"),
+        )
+        .child(artifact::style_field(s, Some(150.0)))
 }
 
 fn status(s: &State) -> El {

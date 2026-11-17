@@ -32,6 +32,7 @@ use tacit::timeline::{Event, Projection};
 mod board;
 mod catalogue;
 mod image;
+pub(super) use image::style_field;
 mod review;
 mod scenes;
 pub use scenes::{MADE, Scene};
@@ -2024,12 +2025,14 @@ fn outputs(s: &State, expert: &Expert, shown: usize, view: &View) -> El {
     let save = kit::tool(Some(Icon::Save), &title, "export-artifact", |_| {})
         .on_press_tx(State::choose_artifact_file)
         .help(help);
-    let picture = kit::tool(Some(Icon::Save), "Save image", "export-image", |_| {})
+    let picture = kit::tool(Some(Icon::Image), "Save image", "export-image", |_| {})
         .on_press_tx(State::choose_artifact_image)
         .help(
             "Saves this view as a PNG picture, repainted in the style typed here if there is one",
         );
-    bar.child(save).child(picture).child(image::style_field(s))
+    bar.child(save)
+        .child(picture)
+        .child(image::style_field(s, None))
 }
 
 /// That the conversation has moved on since an artifact was built, by how much, and the way

@@ -11,6 +11,9 @@ struct Handed {
     expert: String,
     view: usize,
     artifact: Artifact,
+    /// The map is drawn, not an artifact: the other fields are then empty.
+    #[serde(default)]
+    map: bool,
 }
 const SIZE: &str = "1280x1000";
 
@@ -60,7 +63,7 @@ impl State {
     /// Draws the view and, with a style, repaints it, off the UI thread. The picture is
     /// written where the user chose only once it is whole.
     fn export_image_to(&mut self, expert: &'static Expert, index: usize, mut path: PathBuf) {
-        let Some(artifact) = self.artifact(expert) else {
+        let Some(artifact) = self.artifact(expert).cloned() else {
             return;
         };
         let style = match self.picture_style() {
@@ -70,19 +73,8 @@ impl State {
                 return;
             }
         };
-        let config = match (&style, tacit::organizer::CloudConfig::from_env()) {
-            (None, _) => None,
-            (Some(_), Ok(Some(config))) => Some(config),
-            (Some(_), Ok(None)) => {
-                self.status =
-                    "Repainting needs an OpenRouter key; clear the style to save the plain picture"
-                        .into();
-                return;
-            }
-            (Some(_), Err(error)) => {
-                self.status = error;
-                return;
-            }
+        let Some(config) = self.painter(&style) else {
+            return;
         };
         if path.extension().is_none() {
             path.set_extension("png");
@@ -91,8 +83,94 @@ impl State {
             session: self.projection.session.clone(),
             expert: expert.artifact.to_owned(),
             view: index,
-            artifact: (**artifact).clone(),
+            artifact: (*artifact).clone(),
+            map: false,
         };
+        self.spawn_picture(handed, style, config, path);
+    }
+    /// Asks where to save the picture of the map.
+    pub(in crate::ui) fn choose_map_image(&mut self, tx: &mut Tx) {
+        if self.desk.imaging.is_some() {
+            self.status = "A picture is already being made".into();
+            return;
+        }
+        if let Err(why) = self.picture_style() {
+            self.status = why;
+            return;
+        }
+        let named = |c: &char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+        let title: String = self
+            .projection
+            .session
+            .title
+            .chars()
+            .filter(named)
+            .take(64)
+            .collect();
+        let title = match title.trim() {
+            "" => "Map",
+            title => title,
+        };
+        let options = rune::FileDialogOptions {
+            title: "Save a picture of the map".into(),
+            file_name: Some(format!("{title}.png")),
+            ..Default::default()
+        }
+        .filter("PNG image", &["png"]);
+        tx.save_file(options, |s: &mut State, result, _| match result {
+            Ok(Some(path)) => s.export_map_image_to(path),
+            Ok(None) => {}
+            Err(error) => s.status = format!("Cannot choose where to save: {error}"),
+        });
+    }
+    fn export_map_image_to(&mut self, mut path: PathBuf) {
+        let style = match self.picture_style() {
+            Ok(style) => style,
+            Err(why) => {
+                self.status = why;
+                return;
+            }
+        };
+        let Some(config) = self.painter(&style) else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("png");
+        }
+        let handed = Handed {
+            session: self.projection.session.clone(),
+            expert: String::new(),
+            view: 0,
+            artifact: Artifact::default(),
+            map: true,
+        };
+        self.spawn_picture(handed, style, config, path);
+    }
+    /// The model to repaint with, if a style asks for one: `Some(None)` is no repainting,
+    /// and no answer says why not in the status.
+    fn painter(&mut self, style: &Option<String>) -> Option<Option<tacit::organizer::CloudConfig>> {
+        match (style, tacit::organizer::CloudConfig::from_env()) {
+            (None, _) => Some(None),
+            (Some(_), Ok(Some(config))) => Some(Some(config)),
+            (Some(_), Ok(None)) => {
+                self.status =
+                    "Repainting needs an OpenRouter key; clear the style to save the plain picture"
+                        .into();
+                None
+            }
+            (Some(_), Err(error)) => {
+                self.status = error;
+                None
+            }
+        }
+    }
+    fn spawn_picture(
+        &mut self,
+        handed: Handed,
+        style: Option<String>,
+        config: Option<tacit::organizer::CloudConfig>,
+        path: PathBuf,
+    ) {
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -139,7 +217,7 @@ impl State {
         self.desk.imaging = None;
         true
     }
-    /// The scene `artifact-file`: the page a copy of the app was handed, as it is read.
+    /// The scene `artifact-file`: the page, or the map, a copy of the app was handed, as it is read.
     pub fn exported_demo() -> Self {
         let s = Self::demo();
         let handed = std::env::var_os("TACIT_SCENE_ARTIFACT")
@@ -151,6 +229,12 @@ impl State {
         }
     }
     fn read_handed(mut s: Self, handed: Handed) -> Self {
+        if handed.map {
+            s.projection.session = handed.session;
+            s.selected = None;
+            s.status = String::new();
+            return s;
+        }
         let Some(expert) = expert::keeper(&handed.expert) else {
             return s;
         };
@@ -190,22 +274,31 @@ fn draw(handed: &Handed) -> Result<Vec<u8>, String> {
     result
 }
 /// The style, to be typed beside the button that saves a picture.
-pub(super) fn style_field(s: &State) -> El {
-    text_input(&s.desk.style, TextStyle::new(12.5, 400.0))
+pub(in crate::ui) fn style_field(s: &State, fixed: Option<f32>) -> El {
+    let field = text_input(&s.desk.style, TextStyle::new(12.5, 400.0))
         .key("picture-style")
         .label("An art style or an artist to repaint the picture in")
         .help("Optional. Any style or artist: Van Gogh, a 1970s airline poster, pencil on graph paper")
         .single_line()
-        .grow(1.0)
-        .min_w(0.0)
-        .max_w(220.0)
         .h(32.0)
         .px(12.0)
         .radius(16.0)
         .fill(kit::wash(1.0))
         .color(INK)
-        .placeholder("Style or artist (optional)", MUTED)
-        .on_edit(|s: &mut State| &mut s.desk.style)
+        .placeholder(
+            if fixed.is_some() {
+                "Style (optional)"
+            } else {
+                "Style or artist (optional)"
+            },
+            MUTED,
+        )
+        .on_edit(|s: &mut State| &mut s.desk.style);
+    match fixed {
+        // In a bar of its own width the field cannot grow into room it does not have.
+        Some(width) => field.w(width),
+        None => field.grow(1.0).min_w(0.0).max_w(220.0),
+    }
 }
 
 #[cfg(test)]
@@ -221,6 +314,7 @@ mod tests {
             expert: expert.artifact.to_owned(),
             view: index,
             artifact: (**from.artifact(expert).unwrap()).clone(),
+            map: false,
         };
         let handed: Handed =
             serde_json::from_str(&serde_json::to_string(&handed).unwrap()).unwrap();
@@ -228,6 +322,22 @@ mod tests {
         assert_eq!(drawn.reading_artifact().map(|e| e.id), Some(expert.id));
         assert_eq!(drawn.artifact(expert), from.artifact(expert));
         assert!(drawn.status.is_empty());
+    }
+    #[test]
+    fn a_map_handed_to_the_drawing_scene_is_the_map_and_no_artifact() {
+        let from = State::plan_demo();
+        let handed = Handed {
+            session: from.projection.session.clone(),
+            expert: String::new(),
+            view: 0,
+            artifact: Artifact::default(),
+            map: true,
+        };
+        let drawn = State::read_handed(State::plan_demo(), handed);
+        assert_eq!(
+            drawn.projection.session.thoughts.len(),
+            from.projection.session.thoughts.len()
+        );
     }
     #[test]
     fn a_style_is_checked_before_anything_is_drawn() {
